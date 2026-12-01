@@ -1,0 +1,11 @@
+format foundation.package/v1
+name sinty.iride.tool
+version 0.1.0
+language 1
+fcs standard
+source src
+native_library c
+native_name iride_tool
+native_source native/abi.c target linux
+foreign c iride-tool-native 0.1.0 path native abi c/v1
+dependency flate 0.1.0 registry foundation

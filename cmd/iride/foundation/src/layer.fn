@@ -1,0 +1,309 @@
+package sinty.iride.tool
+
+import std.format
+import std.parse
+import std.text
+
+enum LayerIssue {
+    Layer
+    Canvas
+    Path
+}
+
+fn tokenAt(input String, at u64, end u64, token String) bool {
+    const width = text.ByteLen(token)
+    if at > end || width > end - at return false
+    var i u64 = 0
+    while i < width {
+        if nameByte(input, at + i) != nameByte(token, i) return false
+        i += 1
+    }
+    true
+}
+
+fn findToken(input String, start u64, end u64, token String) u64 {
+    var at = start
+    const first = nameByte(token, 0)
+    while at < end {
+        if nameByte(input, at) == first && tokenAt(input, at, end, token) return at
+        at += 1
+    }
+    end
+}
+
+fn lastToken(input String, token String) Option<u64> {
+    const end = text.ByteLen(input)
+    const width = text.ByteLen(token)
+    if end < width return .None
+    var at = end - width
+    while at > 0 {
+        if tokenAt(input, at, end, token) return .Some(at)
+        at -= 1
+    }
+    if tokenAt(input, 0, end, token) return .Some(0)
+    .None
+}
+
+fn whitespace(byte u64) bool {
+    byte == 32 || (byte >= 9 && byte <= 13)
+}
+
+fn attrSpace(byte u64) bool {
+    byte == 32 || byte == 9 || byte == 13 || byte == 10
+}
+
+fn quoteByte(byte u64) bool {
+    byte == 34 || byte == 39
+}
+
+fn nextQuote(input String, at u64, limit u64, quote u64) u64 {
+    var i = at
+    while i < limit {
+        if nameByte(input, i) == quote return i
+        i += 1
+    }
+    limit
+}
+
+fn tagEnd(input String, start u64) Result<u64, LayerIssue> {
+    const size = text.ByteLen(input)
+    var at = start
+    while at < size {
+        const byte = nameByte(input, at)
+        if byte == 62 return .Ok(at)
+        if quoteByte(byte) {
+            at = nextQuote(input, at + 1, size, byte)
+            if at == size return .Err(.Layer)
+        }
+        at += 1
+    }
+    .Err(.Layer)
+}
+
+fn validatePaths(input String) Result<void, LayerIssue> {
+    const size = text.ByteLen(input)
+    var at u64 = 0
+    while at < size {
+        const name = findToken(input, at, size, "d=")
+        if name == size return .Ok
+        at = name + 2
+        if name == 0 || !whitespace(nameByte(input, name - 1)) || at == size continue
+        const quote = nameByte(input, at)
+        if !quoteByte(quote) return .Err(.Layer)
+        const close = nextQuote(input, at + 1, size, quote)
+        if close == size return .Err(.Layer)
+        const path = text.Slice(input, at + 1, close) else { return .Err(.Layer) }
+        const shifted = shiftPath(path, 0.0, 0.0) else { return .Err(.Path) }
+        discard shifted
+        at = close + 1
+    }
+    .Ok
+}
+
+fn viewSeparator(byte u64) bool {
+    byte == 32 || byte == 44
+}
+
+fn skipView(input String, start u64, size u64) u64 {
+    var at = start
+    while at < size && viewSeparator(nameByte(input, at)) {
+        at += 1
+    }
+    at
+}
+
+fn exactView(input String, width f64, height f64) bool {
+    const want [4]f64 = [0.0, 0.0, width, height]
+    const size = text.ByteLen(input)
+    var at u64 = 0
+    var i usize = 0
+    while i < 4 {
+        at = skipView(input, at, size)
+        const start = at
+        while at < size && !viewSeparator(nameByte(input, at)) {
+            at += 1
+        }
+        if at == start return false
+        const token = text.Slice(input, start, at) else { return false }
+        const value = parse.F64(token) else { return false }
+        if value != want[i] return false
+        i += 1
+    }
+    skipView(input, at, size) == size
+}
+
+fn inherited(name String) bool {
+    const roots [8]String = [
+        "width", "height", "viewBox", "version", "id", "x", "y", "preserveAspectRatio"
+    ]
+    var i usize = 0
+    while i < 8 {
+        if text.Equal(name, roots[i]) return false
+        i += 1
+    }
+    !text.StartsWith(name, "xmlns")
+}
+
+fn writeSpan(&out text.Builder, data String, start u64, end u64) Result<void, LayerIssue> {
+    if start == end return .Ok
+    const span = text.Slice(data, start, end) else { return .Err(.Layer) }
+    discard out.Write(span)
+    .Ok
+}
+
+fn namespaceWidth(input String, at u64, size u64) u64 {
+    const markers [8]String = [
+        " id=\"", " id='", "\tid=\"", "\nid=\"", "url(#", "url('#", "href=\"#", "href='#"
+    ]
+    var i usize = 0
+    while i < 8 {
+        if tokenAt(input, at, size, markers[i]) return text.ByteLen(markers[i])
+        i += 1
+    }
+    0
+}
+
+fn writeBody(
+    &out text.Builder,
+    data String,
+    prefix String,
+    colors String
+) Result<void, LayerIssue> {
+    const end = text.ByteLen(data)
+    var start u64 = 0
+    var at u64 = 0
+    while at < end {
+        var marker u64 = 0
+        if !text.IsEmpty(prefix) {
+            marker = namespaceWidth(data, at, end)
+        }
+        if marker != 0 {
+            at += marker
+            writeSpan(&out, data, start, at) else p { return .Err(p) }
+            discard out.Write(prefix)
+            start = at
+            continue
+        }
+        const entry = replacement(data, at, colors)
+        match entry {
+            Some(color): {
+                writeSpan(&out, data, start, at) else p { return .Err(p) }
+                discard out.Write(color)
+                at += 7
+                start = at
+            }
+            None: { at += 1 }
+        }
+    }
+    writeSpan(&out, data, start, end)
+}
+
+struct LayerRoot {
+    Width f64
+    Height f64
+    At u64
+    End u64
+}
+
+fn trimStart(data String, start u64, end u64) u64 {
+    var at = start
+    while at < end && attrSpace(nameByte(data, at)) {
+        at += 1
+    }
+    at
+}
+
+fn trimEnd(data String, start u64, end u64) u64 {
+    var at = end
+    while at > start && attrSpace(nameByte(data, at - 1)) {
+        at -= 1
+    }
+    at
+}
+
+fn writeAttrs(
+    &out text.Builder,
+    data String,
+    &root LayerRoot,
+    colors String
+) Result<void, LayerIssue> {
+    while root.At < root.End {
+        const start = trimStart(data, root.At, root.End)
+        const eq = findToken(data, start, root.End, "=")
+        if eq == root.End return .Ok
+        const name = text.Slice(data, start, trimEnd(data, start, eq)) else { return .Err(.Layer) }
+        const at = trimStart(data, eq + 1, root.End)
+        if root.End - at < 2 return .Err(.Layer)
+        const quote = nameByte(data, at)
+        if !quoteByte(quote) return .Err(.Layer)
+        const close = nextQuote(data, at + 1, root.End, quote)
+        if close == root.End return .Err(.Layer)
+        if text.Equal(name, "viewBox") {
+            const viewBox = text.Slice(data, at + 1, close) else { return .Err(.Layer) }
+            if !exactView(viewBox, root.Width, root.Height) return .Err(.Canvas)
+        }
+        if inherited(name) {
+            const value = text.Slice(data, at, close + 1) else { return .Err(.Layer) }
+            discard out.Write(" " + name + "=")
+            writeBody(&out, value, "", colors) else p { return .Err(p) }
+        }
+        root.At = close + 1
+    }
+    .Ok
+}
+
+fn layer(
+    svg String,
+    id usize,
+    width f64,
+    height f64,
+    colors String
+) Result<String, LayerIssue> {
+    const size = text.ByteLen(svg)
+    const open = findToken(svg, 0, size, "<svg")
+    if open == size return .Err(.Layer)
+    const end = tagEnd(svg, open) else p { return .Err(p) }
+    const last = lastToken(svg, "</svg>")
+    const close = match last {
+        None: { return .Err(.Layer) }
+        Some(at): at
+    }
+    if close <= end return .Err(.Layer)
+    var root = LayerRoot { Width = width Height = height At = open + 4 End = end }
+    var out = text.NewBuilder()
+    discard out.Write("<g")
+    writeAttrs(&out, svg, &root, colors) else p { return .Err(p) }
+    discard out.Write(">")
+    const body = text.Slice(svg, end + 1, close) else { return .Err(.Layer) }
+    validatePaths(body) else p { return .Err(p) }
+    writeBody(&out, body, "l" + format.Usize(id) + "-", colors) else p { return .Err(p) }
+    discard out.Write("</g>")
+    const result = out.Finish() else { return .Err(.Layer) }
+    .Ok(result)
+}
+
+fn layerStatus(issue LayerIssue) i32 {
+    match issue {
+        Layer: -1
+        Canvas: -2
+        Path: -3
+    }
+}
+
+extern c fn Layer(
+    svg String,
+    id usize,
+    width f64,
+    height f64,
+    colors String,
+    &out String
+) i32 as iride_tool_layer {
+    const result = layer(svg, id, width, height, colors) else p { return layerStatus(p) }
+    out = result
+    0
+}
+
+extern c fn Paths(svg String) i32 as iride_tool_paths {
+    validatePaths(svg) else p { return layerStatus(p) }
+    0
+}

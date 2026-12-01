@@ -1,0 +1,109 @@
+package sinty.iride.tool
+
+import std.format
+import std.text
+
+struct RimBounds {
+    Left f64
+    Top f64
+    Right f64
+    Bottom f64
+}
+
+fn writeGradient(&out text.Builder, tag String, axes String, stops String) void {
+    discard out.Write("<linearGradient id=\"" + tag + "\" " + axes +
+        " gradientUnits=\"userSpaceOnUse\">")
+    discard out.Write(stops)
+    discard out.Write("</linearGradient>")
+}
+
+fn gradientAxes(&box RimBounds) String {
+    const right = box.Left + (box.Right - box.Left) * 0.75
+    "x1=\"" + format.F64(box.Left) + "\" y1=\"" + format.F64(box.Top) +
+        "\" x2=\"" + format.F64(right) + "\" y2=\"" + format.F64(box.Bottom) + "\""
+}
+
+fn writeBevel(
+    &out text.Builder,
+    path String,
+    tag String,
+    amount f64
+) Result<bool, PathError> {
+    const moved = shiftPath(path, amount * 0.6, amount) else { return .Err(.BadPath) }
+    discard out.Write("<path d=\"")
+    discard out.Write(path)
+    discard out.Write(moved)
+    discard out.Write("\" fill=\"url(#" + tag + ")\" fill-rule=\"evenodd\"/>")
+    .Ok(true)
+}
+
+fn rimEdges(&out text.Builder, tag String, &box RimBounds) void {
+    const axes = gradientAxes(&box)
+    const edge = "<stop offset=\"0\" stop-color=\"#ffffff\" stop-opacity=\"0.200\"/>" +
+        "<stop offset=\"1\" stop-color=\"#ffffff\" stop-opacity=\"0.100\"/>"
+    const light = "<stop offset=\"0\" stop-color=\"#ffffff\" stop-opacity=\"0.950\"/>" +
+        "<stop offset=\"0.45\" stop-color=\"#ffffff\" stop-opacity=\"0.600\"/>" +
+        "<stop offset=\"1\" stop-color=\"#ffffff\" stop-opacity=\"0.250\"/>"
+    const shade = "<stop offset=\"0\" stop-color=\"#ffffff\" stop-opacity=\"0.050\"/>" +
+        "<stop offset=\"0.7\" stop-color=\"#ffffff\" stop-opacity=\"0.150\"/>" +
+        "<stop offset=\"1\" stop-color=\"#ffffff\" stop-opacity=\"0.420\"/>"
+    writeGradient(&out, tag + "g0", axes, edge)
+    writeGradient(&out, tag + "g1", axes, light)
+    writeGradient(&out, tag + "g2", axes, shade)
+}
+
+fn greater(a f64, b f64) f64 {
+    if a > b return a
+    b
+}
+
+fn rimMarkup(
+    id usize,
+    path String,
+    evenodd bool,
+    canvas f64,
+    &box RimBounds,
+    size f64
+) Result<String, PathError> {
+    const tag = "rim" + format.Usize(id)
+    var rule = "nonzero"
+    if evenodd {
+        rule = "evenodd"
+    }
+    const scale = canvas / 236.0
+    const px = 236.0 / size
+    var out = text.NewBuilder()
+    discard out.Write("<defs><clipPath id=\"" + tag + "\"><path d=\"")
+    discard out.Write(path)
+    discard out.Write("\" clip-rule=\"" + rule + "\"/></clipPath>")
+    rimEdges(&out, tag, &box)
+
+    discard out.Write("</defs><g clip-path=\"url(#" + tag + ")\"><path d=\"")
+    discard out.Write(path)
+    discard out.Write("\" fill=\"none\" stroke=\"url(#" + tag + "g0)\" stroke-width=\"" +
+        format.F64(3.0 * scale) + "\"/>")
+    const light = writeBevel(&out, path, tag + "g1", greater(2.8, px * 0.85) * scale) else {
+        return .Err(.BadPath)
+    }
+    const shade = writeBevel(&out, path, tag + "g2", -greater(1.6, px * 0.45) * scale) else {
+        return .Err(.BadPath)
+    }
+    if !light || !shade return .Err(.BadPath)
+    discard out.Write("</g>")
+    const svg = out.Finish() else { return .Err(.BadPath) }
+    .Ok(svg)
+}
+
+extern c fn Rim(
+    id usize,
+    path String,
+    evenodd bool,
+    canvas f64,
+    &box RimBounds,
+    size f64,
+    &out String
+) i32 as iride_tool_rim {
+    const svg = rimMarkup(id, path, evenodd, canvas, &box, size) else { return -22 }
+    out = svg
+    0
+}

@@ -1,0 +1,22 @@
+package sinty.iride.tool
+
+extern c fn recordStride(start *const void, next *const void) usize as iride_tool_stride
+extern c fn canvasRows(count usize, width usize) *CanvasImage as iride_tool_alloc_canvas
+extern c fn lookRows(count usize, width usize) *LookImage as iride_tool_alloc_look
+extern c fn frameRows(count usize, width usize) *MotionFrame as iride_tool_alloc_frame
+extern c fn positionRows(count usize, width usize) *MotionPosition as iride_tool_alloc_position
+extern c fn trackRows(count usize, width usize) *MotionLine as iride_tool_alloc_track
+extern c fn canvasTable(rows *void) *CanvasImage as iride_tool_view_canvas
+extern c fn lookTable(rows *void) *LookImage as iride_tool_view_look
+extern c fn frameTable(rows *void) *MotionFrame as iride_tool_view_frame
+extern c fn positionTable(rows *void) *MotionPosition as iride_tool_view_position
+extern c fn trackTable(rows *void) *MotionLine as iride_tool_view_track
+
+fn rowWidth<T>(sample [T]) usize {
+    if len(sample) != 2 { panic("expected two rows") }
+    // SAFETY: the two adjacent entries determine the native size of T.
+    unsafe {
+        const first = sample.pointer
+        return recordStride(first, first + 1)
+    }
+}

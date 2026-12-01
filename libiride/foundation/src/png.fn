@@ -1,0 +1,167 @@
+package sinty.iride
+
+fn distance(a i32, b i32) i32 {
+    if a < b return b - a
+    a - b
+}
+
+fn paeth(left u32, up u32, corner u32) u32 {
+    const l = i32.From(left) else error { panic("left channel exceeds i32") }
+    const u = i32.From(up) else error { panic("upper channel exceeds i32") }
+    const c = i32.From(corner) else error { panic("corner channel exceeds i32") }
+    const p = l + u - c
+    const a = distance(p, l)
+    const b = distance(p, u)
+    const d = distance(p, c)
+    if a <= b && a <= d return left
+    if b <= d return up
+    corner
+}
+
+fn unfilter(
+    kind u8,
+    row *u8,
+    above *const u8,
+    size usize,
+    hasAbove bool
+) bool {
+    if kind > 4 return false
+    if kind == 0 return true
+    var i usize = 0
+    while i < size {
+        var left u32 = 0
+        var up u32 = 0
+        var corner u32 = 0
+        if hasAbove {
+            up = u32.From(byteAt(above, i))
+        }
+        if i >= 4 {
+            left = u32.From(byteAt(row, i - 4))
+            if hasAbove {
+                corner = u32.From(byteAt(above, i - 4))
+            }
+        }
+        var delta = left
+        if kind == 2 {
+            delta = up
+        }
+        if kind == 3 {
+            delta = (left + up) / 2
+        }
+        if kind == 4 {
+            delta = paeth(left, up, corner)
+        }
+        write8(row, i, u32.From(byteAt(row, i)) + delta)
+        i += 1
+    }
+    true
+}
+
+fn premultiply(data *u8, size usize) void {
+    var i usize = 0
+    while size - i >= 4 {
+        const red = u32.From(byteAt(data, i))
+        const green = u32.From(byteAt(data, i + 1))
+        const blue = u32.From(byteAt(data, i + 2))
+        const alpha = u32.From(byteAt(data, i + 3))
+        write8(data, i, (blue * alpha + 127) / 255)
+        write8(data, i + 1, (green * alpha + 127) / 255)
+        write8(data, i + 2, (red * alpha + 127) / 255)
+        i += 4
+    }
+}
+
+fn pngWord(data *const u8, at usize) u32 {
+    (u32.From(byteAt(data, at)) << 24) | (u32.From(byteAt(data, at + 1)) << 16) |
+        (u32.From(byteAt(data, at + 2)) << 8) | u32.From(byteAt(data, at + 3))
+}
+
+fn pngHeader(data *const u8, size usize, side u16) bool {
+    if size < 33 return false
+    if pngWord(data, 0) != 2303741511 || pngWord(data, 4) != 218765834 return false
+    if pngWord(data, 12) != 1229472850 return false
+    if pngWord(data, 16) != u32.From(side) || pngWord(data, 20) != u32.From(side) return false
+    pngWord(data, 24) == 134610944 && byteAt(data, 28) == 0
+}
+
+struct PngChunk {
+    Next usize
+    Offset usize
+    Length usize
+}
+
+fn pngData(
+    data *const u8,
+    size usize,
+    start usize,
+    &chunk PngChunk
+) i32 {
+    var at = start
+    while at <= size && size - at >= 12 {
+        const length = usize.From(pngWord(data, at))
+        if length > size - at - 12 return -1
+        const kind = pngWord(data, at + 4)
+        if kind == 1229278788 return 0
+        if kind == 1229209940 && length != 0 {
+            chunk.Next = at + 12 + length
+            chunk.Offset = at + 8
+            chunk.Length = length
+            return 1
+        }
+        at += 12 + length
+    }
+    -1
+}
+
+fn putPngByte(&out InflateOutput, byte u32) bool {
+    const stride = out.Stride
+    const column = out.At % (stride + 1)
+    if column == 0 {
+        if byte > 4 return false
+        const kind = u8.From(byte) else error { return false }
+        out.Filter = kind
+        return true
+    }
+    const start = (out.At / (stride + 1)) * stride
+    write8(out.Data, start + column - 1, byte)
+    if column < stride return true
+    const hasAbove = start != 0
+    var prev = start
+    if hasAbove {
+        prev -= stride
+    }
+    // SAFETY: the current and preceding rows fit the validated output size.
+    unsafe {
+        return unfilter(out.Filter, out.Data + start, out.Data + prev, stride, hasAbove)
+    }
+}
+
+extern c fn DecodePng(
+    data *const u8,
+    size usize,
+    side u16,
+    out *u8,
+    room usize,
+    history *u8,
+    table *u8
+) bool as iride_core_decode_png {
+    if !pngHeader(data, size, side) return false
+    if side == 0 return true
+    const rows = usize.From(side)
+    const stride = rows * 4
+    const zero usize = 0
+    const limit = ~zero
+    if room / stride < rows || limit / (stride + 1) < rows return false
+    const streamSize = (stride + 1) * rows
+
+    var r = BitInput {
+        Data = data End = size At = 0 ChunkEnd = 0 NextChunk = 33
+        Png = true Bits = 0 Count = 0 Failed = false
+    }
+    var output = InflateOutput {
+        Data = out Room = streamSize At = 0 History = history Stride = stride Filter = 0
+    }
+    if !inflateStream(&r, &output, table) return false
+    premultiply(out, stride * rows)
+    true
+}

@@ -1,0 +1,238 @@
+package sinty.iride.tool
+
+struct Payload {
+    Data *u8
+    Count u32
+}
+
+struct PackedFile {
+    Data *u8
+    Count usize
+}
+
+struct CanvasImage {
+    Side u16
+    Png Payload
+}
+
+struct LookImage {
+    Scheme u8
+    Accent u8
+    File Payload
+}
+
+extern c fn writeLayout(out *u8, n usize, moving bool, count u32) bool as iride_core_write_layout
+extern c fn writeCanvasImage(
+    out *u8,
+    n usize,
+    row usize,
+    side u16,
+    offset u32,
+    data *const u8,
+    count u32
+) bool as iride_core_write_image
+extern c fn writeMovement(
+    out *u8,
+    n usize,
+    offset u32,
+    data *const u8,
+    count u32
+) bool as iride_core_write_movement
+extern c fn writeLookLayout(
+    out *u8,
+    n usize,
+    row usize,
+    count u8
+) bool as iride_core_write_variant_header
+extern c fn writeLook(
+    out *u8,
+    n usize,
+    row usize,
+    offset u32,
+    data *const u8,
+    count u32,
+    scheme u8,
+    accent u8
+) bool as iride_core_write_variant
+extern c fn copyPacked(data *void, source *const void, n usize) *void as memcpy
+
+enum PackIssue {
+    Size
+    Allocation
+    MotionLimit
+    MotionTooBig
+    MotionTooLong
+    Corrupt
+}
+
+fn nativeSize(n u64) Result<usize, PackIssue> {
+    const count = u32.From(n) else { return .Err(.Size) }
+    .Ok(usize.From(count))
+}
+
+struct PackingBuffer {
+    Data *u8
+    Length usize
+
+    fn take(&self) PackedFile {
+        // SAFETY: the returned file takes over this allocation.
+        unsafe {
+            const data = self.Data
+            self.Data = null<*u8>()
+            return PackedFile { Data = data Count = self.Length }
+        }
+    }
+
+    fn drop(&self) void {
+        // SAFETY: g_free accepts this allocation or null after take.
+        unsafe { freeCrop(self.Data) }
+    }
+}
+
+fn packingBuffer(size usize) Result<own PackingBuffer, PackIssue> {
+    // SAFETY: allocateCrop returns owned bytes for this length, or null.
+    unsafe {
+        const data = allocateCrop(size if size != 0 else 1)
+        if isNull(data) return .Err(.Allocation)
+        return .Ok(own PackingBuffer { Data = data Length = size })
+    }
+}
+
+fn fillCanvas(
+    &out PackingBuffer,
+    rows *const CanvasImage,
+    count u32,
+    moving bool,
+    &move Payload,
+    header usize
+) Result<void, PackIssue> {
+    var i usize = 0
+    var offset = header + usize.From(count) * 16
+    // SAFETY: rows covers count images. The caller sized out for every payload.
+    unsafe {
+        if !writeLayout(out.Data, out.Length, moving, count) return .Err(.Size)
+        while i < usize.From(count) {
+            const image = *(rows + i)
+            const at = u32.From(offset) else { return .Err(.Size) }
+            const ok = writeCanvasImage(
+                out.Data, out.Length, header + i * 16, image.Side, at,
+                image.Png.Data, image.Png.Count
+            )
+            if !ok return .Err(.Size)
+            offset += usize.From(image.Png.Count)
+            i += 1
+        }
+        if moving {
+            const at = u32.From(offset) else { return .Err(.Size) }
+            if !writeMovement(out.Data, out.Length, at, move.Data, move.Count) return .Err(.Size)
+        }
+    }
+    .Ok
+}
+
+fn packCanvas(
+    rows *const CanvasImage,
+    count u32,
+    moving bool,
+    &move Payload
+) Result<PackedFile, PackIssue> {
+    if count == 0 || count > 4096 return .Err(.Size)
+    const header u32 = 24 if moving else 12
+    var length = u64.From(header) + u64.From(count) * 16
+    if moving { length += u64.From(move.Count) }
+    var i usize = 0
+    // SAFETY: the caller provided count initialized CanvasImage records.
+    unsafe {
+        while i < usize.From(count) {
+            const row = *(rows + i)
+            length += u64.From(row.Png.Count)
+            i += 1
+        }
+    }
+    const size = nativeSize(length) else p { return .Err(p) }
+    const allocated = packingBuffer(size) else p { return .Err(p) }
+    var out = allocated
+    fillCanvas(&out, rows, count, moving, &move, usize.From(header)) else p { return .Err(p) }
+    .Ok(out.take())
+}
+
+fn fillLooks(
+    &out PackingBuffer,
+    &base Payload,
+    looks *const LookImage,
+    count u8
+) Result<void, PackIssue> {
+    const baseLength = usize.From(base.Count)
+    var offset = baseLength + 8 + usize.From(count) * 16
+    var i usize = 0
+    // SAFETY: base and each look span their declared lengths. Out is large enough for all of them.
+    unsafe {
+        discard copyPacked(out.Data, base.Data, baseLength)
+        if !writeLookLayout(out.Data, out.Length, baseLength, count) return .Err(.Size)
+        while i < usize.From(count) {
+            const look = *(looks + i)
+            const at = u32.From(offset) else { return .Err(.Size) }
+            const ok = writeLook(
+                out.Data, out.Length, baseLength + 8 + i * 16, at,
+                look.File.Data, look.File.Count, look.Scheme, look.Accent
+            )
+            if !ok return .Err(.Size)
+            offset += usize.From(look.File.Count)
+            i += 1
+        }
+    }
+    .Ok
+}
+
+fn packLooks(&base Payload, looks *const LookImage, count u8) Result<PackedFile, PackIssue> {
+    if count == 0 || count >= 6 return .Err(.Size)
+    var length = u64.From(base.Count) + 8 + u64.From(count) * 16
+    var i usize = 0
+    // SAFETY: the caller provided count initialized LookImage records.
+    unsafe {
+        while i < usize.From(count) {
+            const look = *(looks + i)
+            length += u64.From(look.File.Count)
+            i += 1
+        }
+    }
+    const size = nativeSize(length) else p { return .Err(p) }
+    const allocated = packingBuffer(size) else p { return .Err(p) }
+    var out = allocated
+    fillLooks(&out, &base, looks, count) else p { return .Err(p) }
+    .Ok(out.take())
+}
+
+fn packingStatus(issue PackIssue) i32 {
+    match issue {
+        Size: -1
+        Allocation: -2
+        MotionLimit: -3
+        MotionTooBig: -4
+        MotionTooLong: -5
+        Corrupt: -6
+    }
+}
+
+extern c fn PackCanvas(
+    rows *const CanvasImage,
+    count u32,
+    moving bool,
+    &move Payload,
+    &out PackedFile
+) i32 as iride_tool_pack_canvas {
+    const result = packCanvas(rows, count, moving, &move) else p { return packingStatus(p) }
+    out = result
+    0
+}
+
+extern c fn PackLooks(
+    &base Payload,
+    looks *const LookImage,
+    count u8,
+    &out PackedFile
+) i32 as iride_tool_pack_looks {
+    const result = packLooks(&base, looks, count) else p { return packingStatus(p) }
+    out = result
+    0
+}

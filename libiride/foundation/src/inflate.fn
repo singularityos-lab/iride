@@ -1,0 +1,330 @@
+package sinty.iride
+
+struct BitInput {
+    Data *const u8
+    End usize
+    At usize
+    ChunkEnd usize
+    NextChunk usize
+    Png bool
+    Bits u32
+    Count u32
+    Failed bool
+}
+
+fn takeByte(&r BitInput) u32 {
+    if r.At == r.ChunkEnd {
+        if !r.Png {
+            r.Failed = true
+            return 0
+        }
+        var chunk = PngChunk { Next = 0 Offset = 0 Length = 0 }
+        if pngData(r.Data, r.End, r.NextChunk, &chunk) != 1 {
+            r.Failed = true
+            return 0
+        }
+        r.At = chunk.Offset
+        r.ChunkEnd = chunk.Offset + chunk.Length
+        r.NextChunk = chunk.Next
+    }
+    const value = u32.From(byteAt(r.Data, r.At))
+    r.At += 1
+    value
+}
+
+fn bits(&r BitInput, n u32) u32 {
+    while r.Count < n {
+        const byte = takeByte(&r)
+        if r.Failed return 0
+        r.Bits = r.Bits | (byte << r.Count)
+        r.Count += 8
+    }
+    const v = r.Bits & ((1 << n) - 1)
+    r.Bits = r.Bits >> n
+    r.Count -= n
+    v
+}
+
+fn alignInput(&r BitInput) void {
+    r.Bits = 0
+    r.Count = 0
+}
+
+fn literalTable() usize { 320 }
+fn distanceTable() usize { 928 }
+
+fn makeCodes(lengths *const u8, start usize, n usize, table *u8, at usize) bool {
+    var len usize = 0
+    while len < 16 {
+        write16(table, at + len * 2, 0)
+        len += 1
+    }
+    var i usize = 0
+    while i < n {
+        const width = usize.From(byteAt(lengths, start + i))
+        if width != 0 {
+            const count = at + width * 2
+            write16(table, count, read16(table, count) + 1)
+        }
+        i += 1
+    }
+    var used u32 = 0
+    var slots u32 = 1
+    var next [16]u32 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    len = 1
+    while len < 16 {
+        const count = read16(table, at + len * 2)
+        slots *= 2
+        if count > slots return false
+        slots -= count
+        next[len] = used
+        used += count
+        len += 1
+    }
+    if slots != 0 && used != 0 && !(used == 1 && read16(table, at + 2) == 1) return false
+    i = 0
+    while i < n {
+        const width = usize.From(byteAt(lengths, start + i))
+        if width != 0 {
+            const slot = at + 32 + usize.From(next[width]) * 2
+            const symbol = u32.From(i) else error { return false }
+            write16(table, slot, symbol)
+            next[width] += 1
+        }
+        i += 1
+    }
+    true
+}
+
+fn symbol(&r BitInput, table *const u8, at usize) u32 {
+    var code u32 = 0
+    var first u32 = 0
+    var offset u32 = 0
+    var width usize = 1
+    while width < 16 {
+        code = (code << 1) | bits(&r, 1)
+        if r.Failed return 65535
+        const n = read16(table, at + width * 2)
+        if code >= first && code - first < n {
+            return read16(table, at + 32 + usize.From(offset + code - first) * 2)
+        }
+        first = (first + n) << 1
+        offset += n
+        width += 1
+    }
+    65535
+}
+
+fn fixedCodes(table *u8) bool {
+    var i usize = 0
+    while i < 288 {
+        var width u32 = 8
+        if i >= 144 && i < 256 {
+            width = 9
+        }
+        if i >= 256 && i < 280 {
+            width = 7
+        }
+        write8(table, i, width)
+        i += 1
+    }
+    if !makeCodes(table, 0, 288, table, literalTable()) return false
+    i = 0
+    while i < 32 {
+        write8(table, i, 5)
+        i += 1
+    }
+    makeCodes(table, 0, 32, table, distanceTable())
+}
+
+fn dynamicCodes(&r BitInput, table *u8) bool {
+    const literals = usize.From(bits(&r, 5) + 257)
+    const distances = usize.From(bits(&r, 5) + 1)
+    const n = usize.From(bits(&r, 4) + 4)
+    if r.Failed || literals > 286 || distances > 30 return false
+
+    const order [19]usize = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    var i usize = 0
+    while i < 19 {
+        write8(table, i, 0)
+        i += 1
+    }
+    i = 0
+    while i < n {
+        write8(table, order[i], bits(&r, 3))
+        i += 1
+    }
+    if r.Failed || !makeCodes(table, 0, 19, table, literalTable()) return false
+
+    if !decodeLengths(&r, table, literals + distances) || byteAt(table, 256) == 0 return false
+    makeCodes(table, 0, literals, table, literalTable()) &&
+        makeCodes(table, literals, distances, table, distanceTable())
+}
+
+fn decodeLengths(&r BitInput, table *u8, total usize) bool {
+    var at usize = 0
+    while at < total {
+        const s = symbol(&r, table, literalTable())
+        if s > 18 return false
+        var count usize = 1
+        var width = s
+        if s == 16 {
+            if at == 0 return false
+            width = u32.From(byteAt(table, at - 1))
+            count = usize.From(bits(&r, 2) + 3)
+        }
+        if s == 17 {
+            width = 0
+            count = usize.From(bits(&r, 3) + 3)
+        }
+        if s == 18 {
+            width = 0
+            count = usize.From(bits(&r, 7) + 11)
+        }
+        if r.Failed || count > total - at return false
+        const end = at + count
+        while at < end {
+            write8(table, at, width)
+            at += 1
+        }
+    }
+    true
+}
+
+fn matchLength(&r BitInput, s u32) usize {
+    if s <= 264 return usize.From(s - 254)
+    if s == 285 return 258
+    const code = s - 265
+    const n = code / 4 + 1
+    const base = (code % 4 + 4) << n
+    usize.From(base + bits(&r, n) + 3)
+}
+
+fn matchDistance(&r BitInput, s u32) usize {
+    if s < 4 return usize.From(s + 1)
+    const n = s / 2 - 1
+    const base = (s % 2 + 2) << n
+    usize.From(base + bits(&r, n) + 1)
+}
+
+struct InflateOutput {
+    Data *u8
+    Room usize
+    At usize
+    History *u8
+    Stride usize
+    Filter u8
+}
+
+fn putByte(&out InflateOutput, byte u32) bool {
+    if out.Stride == 0 {
+        write8(out.Data, out.At, byte)
+    } else {
+        write8(out.History, out.At % 32768, byte)
+        if !putPngByte(&out, byte) return false
+    }
+    out.At += 1
+    true
+}
+
+fn backByte(&out InflateOutput, distance usize) u32 {
+    const at = out.At - distance
+    if out.Stride == 0 return u32.From(byteAt(out.Data, at))
+    u32.From(byteAt(out.History, at % 32768))
+}
+
+fn storedBlock(&r BitInput, &out InflateOutput) i32 {
+    alignInput(&r)
+    const n = bits(&r, 16)
+    const check = bits(&r, 16)
+    if r.Failed || (n ^ check) != 65535 return -1
+    var i u32 = 0
+    while i < n && out.At < out.Room {
+        const b = bits(&r, 8)
+        if r.Failed return -1
+        if !putByte(&out, b) return -1
+        i += 1
+    }
+    if out.At == out.Room return 1
+    0
+}
+
+fn copyMatch(&r BitInput, &out InflateOutput, table *const u8, s u32) i32 {
+    const length = matchLength(&r, s)
+    const d = symbol(&r, table, distanceTable())
+    if d > 29 return -1
+    const distance = matchDistance(&r, d)
+    if r.Failed || distance > out.At return -1
+    var i usize = 0
+    while i < length && out.At < out.Room {
+        const byte = backByte(&out, distance)
+        if !putByte(&out, byte) return -1
+        i += 1
+    }
+    if i < length return 1
+    0
+}
+
+fn compressedBlock(&r BitInput, &out InflateOutput, table *const u8) i32 {
+    var s = symbol(&r, table, literalTable())
+    while s != 256 {
+        if s > 285 return -1
+        if out.At == out.Room return 1
+        if s < 256 {
+            if !putByte(&out, s) return -1
+        } else {
+            const result = copyMatch(&r, &out, table, s)
+            if result != 0 return result
+        }
+        s = symbol(&r, table, literalTable())
+    }
+    0
+}
+
+fn inflateBlock(&r BitInput, &out InflateOutput, table *u8, kind u32) i32 {
+    if kind == 0 return storedBlock(&r, &out)
+    if kind == 1 && !fixedCodes(table) return -1
+    if kind == 2 && !dynamicCodes(&r, table) return -1
+    compressedBlock(&r, &out, table)
+}
+
+extern c fn Inflate(
+    data *const u8,
+    size usize,
+    out *u8,
+    room usize,
+    table *u8
+) bool as iride_core_inflate {
+    var r = BitInput {
+        Data = data End = size At = 0 ChunkEnd = size NextChunk = 0
+        Png = false Bits = 0 Count = 0 Failed = false
+    }
+    var output = InflateOutput {
+        Data = out Room = room At = 0 History = out Stride = 0 Filter = 0
+    }
+    inflateStream(&r, &output, table)
+}
+
+fn inflateStream(&r BitInput, &out InflateOutput, table *u8) bool {
+    if out.Room == 0 return true
+    const cmf = takeByte(&r)
+    takeByte(&r)
+    if r.Failed || (cmf & 15) != 8 || cmf >> 4 > 7 return false
+
+    var last = false
+    while !last {
+        last = bits(&r, 1) != 0
+        const kind = bits(&r, 2)
+        if r.Failed || kind == 3 return false
+        const result = inflateBlock(&r, &out, table, kind)
+        if result != 0 return result > 0
+    }
+    if out.At != out.Room return false
+    alignInput(&r)
+    var i usize = 0
+    while i < 4 {
+        takeByte(&r)
+        i += 1
+    }
+    !r.Failed
+}

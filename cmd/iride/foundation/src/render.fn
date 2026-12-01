@@ -1,0 +1,302 @@
+package sinty.iride.tool
+
+import std.io
+
+extern c fn gtkInit() i32 as gtk_init_check
+extern c fn newSvg() *void as gtk_svg_new
+extern c fn loadSvg(svg *void, bytes *void) void as gtk_svg_load_from_bytes
+extern c fn newSnapshot() *void as gtk_snapshot_new
+extern c fn finishSnapshot(snapshot *void) *void as gtk_snapshot_free_to_node
+extern c fn snapshotSvg(
+    svg *void,
+    snapshot *void,
+    width f64,
+    height f64
+) void as gdk_paintable_snapshot
+extern c fn drawNode(node *void, context *void) void as gsk_render_node_draw
+extern c fn dropNode(node *void) void as gsk_render_node_unref
+extern c fn newGtkBytes(data *const u8, len usize) *void as g_bytes_new
+extern c fn dropGtkBytes(bytes *void) void as g_bytes_unref
+extern c fn dropObject(object *void) void as g_object_unref
+
+struct GtkError {
+    Domain u32
+    Code i32
+    Message *const u8
+}
+
+extern c fn connectSvg(
+    svg *void,
+    signal *const u8,
+    handler extern c fn(*void, *const GtkError, *bool) void,
+    &failed bool,
+    destroy *void,
+    flags u32
+) usize as g_signal_connect_data
+extern c fn renderErrorLength(message *const u8) usize as iride_tool_strlen
+extern c fn renderErrorWrite(fd i32, message *const u8, len usize) isize as write
+
+extern c fn SvgError(svg *void, error *const GtkError, failed *bool) void as iride_tool_svg_error {
+    discard svg
+    // SAFETY: GTK invokes the handler synchronously with a live GError and our stack flag.
+    unsafe {
+        *failed = true
+        const failure = *error
+        discard io.WriteStderrText("iride: ")
+        discard renderErrorWrite(2, failure.Message, renderErrorLength(failure.Message))
+        discard io.WriteStderrText("\n")
+    }
+}
+
+extern c fn newImage(format i32, width i32, height i32) *void as cairo_image_surface_create
+extern c fn surfaceStatus(surface *void) i32 as cairo_surface_status
+extern c fn flushImage(surface *void) void as cairo_surface_flush
+extern c fn markImage(surface *void) void as cairo_surface_mark_dirty
+extern c fn dropImage(surface *void) void as cairo_surface_destroy
+extern c fn imageData(surface *void) *u8 as cairo_image_surface_get_data
+extern c fn newContext(surface *void) *void as cairo_create
+extern c fn contextStatus(context *void) i32 as cairo_status
+extern c fn dropContext(context *void) void as cairo_destroy
+
+extern c fn averageImage(
+    data *const u8,
+    n usize,
+    out *u8,
+    room usize,
+    side u16,
+    samples u16
+) bool as iride_core_average
+
+enum DrawIssue {
+    Gtk
+    Cairo
+    Nothing
+    Svg
+}
+
+struct DrawSurface {
+    Value *void
+
+    fn drop(&self) void {
+        // SAFETY: the owner holds one Cairo surface reference.
+        unsafe { dropImage(self.Value) }
+    }
+}
+
+fn allocateSurface(side i32) Result<own DrawSurface, DrawIssue> {
+    // SAFETY: an ARGB32 image has no caller-owned pixel storage.
+    unsafe {
+        const surface = newImage(0, side, side)
+        if isNull(surface) return .Err(.Cairo)
+        const out = own DrawSurface { Value = surface }
+        if surfaceStatus(surface) != 0 return .Err(.Cairo)
+        return .Ok($out)
+    }
+}
+
+fn drawSvg(node *void, side i32) Result<own DrawSurface, DrawIssue> {
+    const out = allocateSurface(side) else p { return .Err(p) }
+    // SAFETY: the caller holds the node and out owns the surface throughout the draw.
+    unsafe {
+        const context = newContext(out.Value)
+        if isNull(context) return .Err(.Cairo)
+        drawNode(node, context)
+        const status = contextStatus(context)
+        dropContext(context)
+        if status != 0 return .Err(.Cairo)
+        flushImage(out.Value)
+    }
+    .Ok($out)
+}
+
+fn snapshotNode(data *const u8, len usize, side f64, &failed bool) Result<*void, DrawIssue> {
+    // SAFETY: data spans len readable bytes. The signal lifetime ends when we release svg.
+    unsafe {
+        const svg = newSvg()
+        if isNull(svg) return .Err(.Gtk)
+        if connectSvg(svg, cString("error"), SvgError, &failed, null<*void>(), 0) == 0 {
+            dropObject(svg)
+            return .Err(.Gtk)
+        }
+        const bytes = newGtkBytes(data, len)
+        if isNull(bytes) {
+            dropObject(svg)
+            return .Err(.Gtk)
+        }
+        loadSvg(svg, bytes)
+        dropGtkBytes(bytes)
+        const snapshot = newSnapshot()
+        if isNull(snapshot) {
+            dropObject(svg)
+            return .Err(.Gtk)
+        }
+        snapshotSvg(svg, snapshot, side, side)
+        const node = finishSnapshot(snapshot)
+        dropObject(svg)
+        if isNull(node) return .Err(.Nothing)
+        return .Ok(node)
+    }
+}
+
+fn paintImage(data *const u8, len usize, side i32) Result<own DrawSurface, DrawIssue> {
+    var failed = false
+    const node = snapshotNode(data, len, f64.From(side), &failed) else p { return .Err(p) }
+    // SAFETY: snapshotNode returned one owned GSK node.
+    unsafe {
+        if failed {
+            dropNode(node)
+            return .Err(.Svg)
+        }
+        const painted = drawSvg(node, side)
+        dropNode(node)
+        return $painted
+    }
+}
+
+fn downsample(data *const u8, len usize, side u16, samples u16) Result<own DrawSurface, DrawIssue> {
+    if side == 0 || side > 512 || samples == 0 || samples > 16 return .Err(.Cairo)
+    const n = i32.From(side) * i32.From(samples)
+    if n > 1024 return .Err(.Cairo)
+    const big = paintImage(data, len, n) else p { return .Err(p) }
+    const out = allocateSurface(i32.From(side)) else p { return .Err(p) }
+    const wide = u32.From(n * n * 4) else error { return .Err(.Cairo) }
+    const small = u32.From(side) * u32.From(side) * 4
+    // SAFETY: ARGB32 image rows have a four-byte stride per pixel.
+    unsafe {
+        const src = imageData(big.Value)
+        const dst = imageData(out.Value)
+        if isNull(src) || isNull(dst) return .Err(.Cairo)
+        const averaged = averageImage(src, usize.From(wide), dst, usize.From(small), side, samples)
+        if !averaged return .Err(.Cairo)
+        markImage(out.Value)
+    }
+    .Ok($out)
+}
+
+struct PngResult {
+    Data *const u8
+    Count u32
+    Owner *void
+}
+
+struct PngBuffer {
+    Data *const u8
+    Count u32
+}
+
+extern c fn newPngBuffer() *PngBuffer as g_byte_array_new
+extern c fn appendPng(buf *PngBuffer, data *const u8, size u32) *PngBuffer as g_byte_array_append
+extern c fn dropPngBuffer(buf *void) void as g_byte_array_unref
+extern c fn writePng(
+    surface *void,
+    stream extern c fn(*PngBuffer, *const u8, u32) i32,
+    sink *PngBuffer
+) i32 as cairo_surface_write_to_png_stream
+
+extern c fn PngSink(sink *PngBuffer, data *const u8, size u32) i32 as iride_tool_png_sink {
+    // SAFETY: Cairo provides size bytes for the duration of this write.
+    unsafe { discard appendPng(sink, data, size) }
+    0
+}
+
+fn drawStatus(issue DrawIssue) i32 {
+    match issue {
+        Gtk: -1
+        Cairo: -2
+        Nothing: -3
+        Svg: -4
+    }
+}
+
+extern c fn RenderPng(
+    data *const u8,
+    len usize,
+    side u16,
+    samples u16,
+    &out PngResult
+) i32 as iride_tool_render_png {
+    const surface = downsample(data, len, side, samples) else p { return drawStatus(p) }
+    // SAFETY: Cairo uses the buffer synchronously. A successful result transfers the reference.
+    unsafe {
+        const sink = newPngBuffer()
+        if isNull(sink) return -2
+        if writePng(surface.Value, PngSink, sink) != 0 {
+            dropPngBuffer(sink)
+            return -2
+        }
+        const value = *sink
+        out = PngResult { Data = value.Data Count = value.Count Owner = sink }
+        return 0
+    }
+}
+
+extern c fn DropPng(owner *void) void as iride_tool_drop_png {
+    // SAFETY: ownership of one buffer reference is transferred back by the caller.
+    unsafe { dropPngBuffer(owner) }
+}
+
+struct PixelBounds {
+    X u32 = 0
+    Y u32 = 0
+    Width u32 = 0
+    Height u32 = 0
+}
+
+struct CroppedImage {
+    Bounds PixelBounds
+    Data *u8
+    Length usize
+}
+
+extern c fn cropBounds(
+    data *const u8,
+    n usize,
+    side u16,
+    &out PixelBounds
+) bool as iride_core_pixel_crop
+extern c fn copyCrop(
+    data *const u8,
+    n usize,
+    side u16,
+    &area PixelBounds,
+    out *u8,
+    room usize
+) bool as iride_core_copy_crop
+extern c fn allocateCrop(bytes usize) *u8 as g_try_malloc
+extern c fn freeCrop(data *void) void as g_free
+
+extern c fn RenderCrop(
+    data *const u8,
+    len usize,
+    side u16,
+    samples u16,
+    &out CroppedImage
+) i32 as iride_tool_render_crop {
+    const surface = downsample(data, len, side, samples) else p { return drawStatus(p) }
+    const n = usize.From(u32.From(side) * u32.From(side) * 4)
+    var area = PixelBounds {}
+    // SAFETY: Cairo owns the initialized ARGB32 data until surface is dropped.
+    unsafe {
+        const pixels = imageData(surface.Value)
+        if isNull(pixels) return -2
+        if !cropBounds(pixels, n, side, &area) return -5
+        const room = usize.From(area.Width * area.Height * 4)
+        const cut = allocateCrop(room)
+        if isNull(cut) return -6
+        if !copyCrop(pixels, n, side, &area, cut, room) {
+            freeCrop(cut)
+            return -2
+        }
+        out = CroppedImage { Bounds = area Data = cut Length = room }
+        return 0
+    }
+}
+
+extern c fn DropCrop(data *u8) void as iride_tool_drop_crop {
+    // SAFETY: the caller transfers the allocation received from RenderCrop.
+    unsafe { freeCrop(data) }
+}
+
+extern c fn RenderInit() void as iride_tool_render_init {
+    discard gtkInit()
+}

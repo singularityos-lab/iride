@@ -1,0 +1,104 @@
+package sinty.iride
+
+struct MotionState {
+    MoveX f64 = 0.0
+    MoveY f64 = 0.0
+    ScaleX f64 = 1.0
+    ScaleY f64 = 1.0
+    Rotate f64 = 0.0
+    Tilt f64 = 0.0
+    Opacity f64 = 1.0
+    Reveal bool = false
+    Left f64 = 0.0
+    Top f64 = 0.0
+    Right f64 = 1.0
+    Bottom f64 = 1.0
+}
+
+fn unit(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 1.0 return 1.0
+    value
+}
+
+fn bezier(a f64, b f64, u f64) f64 {
+    3.0 * (1.0 - u) * (1.0 - u) * u * a + 3.0 * (1.0 - u) * u * u * b + u * u * u
+}
+
+fn ease(kind u8, p f64) f64 {
+    if p <= 0.0 return 0.0
+    if p >= 1.0 return 1.0
+    if kind == 2 return p
+    if kind == 3 {
+        if p >= 0.75 return 0.75
+        if p >= 0.5 return 0.5
+        if p >= 0.25 return 0.25
+        return 0.0
+    }
+    var a = 0.22
+    var b = 0.36
+    var y = 1.0
+    if kind == 1 {
+        a = 0.3
+        b = 0.5
+        y = 1.4
+    }
+    var low = 0.0
+    var high = 1.0
+    var i u8 = 0
+    while i < 32 {
+        const u = (low + high) / 2.0
+        if bezier(a, b, u) < p {
+            low = u
+        } else {
+            high = u
+        }
+        i += 1
+    }
+    bezier(y, 1.0, (low + high) / 2.0)
+}
+
+extern c fn ApplyTrack(
+    &state MotionState,
+    kind u8,
+    curve u8,
+    t f64,
+    at u16,
+    duration u16,
+    a f32,
+    b f32,
+    c f32,
+    d f32
+) void as iride_core_apply_track {
+    const p = unit((t - f64.From(at)) / f64.From(duration))
+    const left = 1.0 - ease(curve, p)
+    if kind == 0 {
+        state.MoveX += f64.From(a) * left
+        state.MoveY += f64.From(b) * left
+        return
+    }
+    if kind == 1 {
+        state.ScaleX += f64.From(a - 1.0) * left
+        state.ScaleY += f64.From(b - 1.0) * left
+        return
+    }
+    if kind == 2 {
+        state.Rotate += f64.From(a) * left
+        return
+    }
+    if kind == 3 {
+        state.Tilt += f64.From(a) * left
+        return
+    }
+    if kind == 4 {
+        state.Opacity += f64.From(a - 1.0) * left
+        return
+    }
+    if kind == 5 && left > 0.0 {
+        state.Reveal = true
+        state.Left = f64.From(a) * left
+        state.Top = f64.From(b) * left
+        state.Right = 1.0 + f64.From(c - 1.0) * left
+        state.Bottom = 1.0 + f64.From(d - 1.0) * left
+    }
+}

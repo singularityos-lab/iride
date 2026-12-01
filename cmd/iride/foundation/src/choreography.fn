@@ -1,0 +1,194 @@
+package sinty.iride.tool
+
+import std.json
+import std.parse
+import std.text
+
+struct PieceRun {
+    Name String = ""
+    Present bool = false
+}
+
+struct Pieces {
+    Names [21]PieceRun
+    Count usize = 0
+}
+
+fn newPieces() Pieces {
+    Pieces {
+        Names = [
+            PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {},
+            PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {},
+            PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {}, PieceRun {},
+            PieceRun {}, PieceRun {}, PieceRun {}
+        ]
+    }
+}
+
+fn pieceName(ownName Option<String>, parent PieceRun) PieceRun {
+    match ownName {
+        Some(name): PieceRun { Name = text.Copy(name) Present = true }
+        None: PieceRun { Name = text.Copy(parent.Name) Present = parent.Present }
+    }
+}
+
+fn rememberPiece(&pieces Pieces, name PieceRun) void {
+    if pieces.Count == 21 return
+    if pieces.Count > 0 {
+        const previous = pieces.Count - 1
+        if pieces.Names[previous].Present == name.Present &&
+            text.Equal(pieces.Names[previous].Name, name.Name) {
+            return
+        }
+    }
+    pieces.Names[pieces.Count] = PieceRun { Name = text.Copy(name.Name) Present = name.Present }
+    pieces.Count += 1
+}
+
+fn trackWidth(kind String) u64 {
+    if text.Equal(kind, "translate") || text.Equal(kind, "scale") return 2
+    if text.Equal(kind, "reveal") return 4
+    if text.Equal(kind, "rotate") || text.Equal(kind, "tilt") || text.Equal(kind, "opacity") {
+        return 1
+    }
+    const number = parse.U32(kind) else { return 0 }
+    if number < 2 return 2
+    if number < 5 return 1
+    if number == 5 return 4
+    0
+}
+
+fn startTime($value json.Value) Result<u32, ManifestIssue> {
+    if !hasValue(value) return .Ok(0)
+    uintValue($value)
+}
+
+fn checkTrack(&row json.Object) Result<bool, ManifestIssue> {
+    const kind = numberText(member(&row, "kind")) else p { return .Err(p) }
+    const args = arrayValue(member(&row, "from")) else p { return .Err(p) }
+    const n = trackWidth(kind)
+    const duration = uintValue(member(&row, "duration")) else p { return .Err(p) }
+    if n == 0 || args.Len() != n || duration == 0 return .Err(.Track)
+    const at = startTime(member(&row, "at")) else p { return .Err(p) }
+    if duration > 1000 || at > 1000 - duration return .Err(.MotionTooLong)
+    .Ok(n == 4)
+}
+
+struct Tracks {
+    Total u64 = 0
+}
+
+fn checkTracks($entries own json.Array, &count Tracks) Result<void, ManifestIssue> {
+    var list = entries
+    const n = list.Len()
+    if n > 48 - count.Total return .Err(.MotionLimit)
+    count.Total += n
+    var revealed = false
+    while list.Len() != 0 {
+        const value = nextValue(&list) else p { return .Err(p) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const reveal = checkTrack(&row) else p { return .Err(p) }
+        if reveal && revealed return .Err(.Track)
+        revealed = revealed || reveal
+    }
+    .Ok
+}
+
+fn checkParts($value json.Value) Result<Pieces, ManifestIssue> {
+    const opened = arrayValue($value) else p { return .Err(p) }
+    var parts = opened
+    if parts.Len() > 20 return .Err(.MotionLimit)
+    var count = Tracks {}
+    var names = newPieces()
+    while parts.Len() != 0 {
+        const item = nextValue(&parts) else p { return .Err(p) }
+        const entry = objectValue($item) else p { return .Err(p) }
+        var row = entry
+        const name = stringValue(member(&row, "piece")) else p { return .Err(p) }
+        const piece = requiredText($name) else p { return .Err(p) }
+        const tracks = arrayValue(member(&row, "tracks")) else p { return .Err(p) }
+        checkTracks($tracks, &count) else p { return .Err(p) }
+        names.Names[names.Count] = PieceRun { Name = piece Present = true }
+        names.Count += 1
+    }
+    .Ok(names)
+}
+
+fn matchPieces(leaves Pieces, parts Pieces) Result<void, ManifestIssue> {
+    var at usize = 0
+    var reached usize = 0
+    while at < leaves.Count {
+        const index = at
+        at += 1
+        if !leaves.Names[index].Present {
+            if parts.Count == 0 continue
+            return .Err(.NoPiece)
+        }
+        if reached > 0 &&
+            text.Equal(parts.Names[reached - 1].Name, leaves.Names[index].Name) {
+            continue
+        }
+        if reached == parts.Count ||
+            !text.Equal(parts.Names[reached].Name, leaves.Names[index].Name) {
+            return .Err(.PieceOrder)
+        }
+        reached += 1
+    }
+    if reached != parts.Count return .Err(.UnusedPiece)
+    .Ok
+}
+
+struct MotionVector {
+    A f32 = 0.0
+    B f32 = 0.0
+    C f32 = 0.0
+    D f32 = 0.0
+}
+
+struct MotionPosition {
+    X f32
+    Y f32
+    Clip MotionVector
+}
+
+extern c fn float32(value f64) f32 as iride_tool_float32
+
+fn motionVector(&box RimBounds, unit f64) MotionVector {
+    MotionVector {
+        A = float32(box.Left / unit)
+        B = float32(box.Top / unit)
+        C = float32(box.Right / unit)
+        D = float32(box.Bottom / unit)
+    }
+}
+
+extern c fn Position(
+    canvas f64,
+    x f64,
+    y f64,
+    customClip bool,
+    &bounds RimBounds,
+    &out MotionPosition
+) void as iride_tool_position {
+    const scaledX = float32(x / canvas)
+    const scaledY = float32(y / canvas)
+    var clip = MotionVector { A = -1.0 B = -1.0 C = 2.0 D = 2.0 }
+    if customClip {
+        clip = motionVector(&bounds, canvas)
+    }
+    out = MotionPosition { X = scaledX Y = scaledY Clip = clip }
+}
+
+extern c fn TrackVector(
+    canvas f64,
+    kind u8,
+    &values RimBounds,
+    &out MotionVector
+) void as iride_tool_track_vector {
+    var unit = 1.0
+    if kind == 0 || kind == 5 {
+        unit = canvas
+    }
+    out = motionVector(&values, unit)
+}

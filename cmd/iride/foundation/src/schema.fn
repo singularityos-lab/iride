@@ -1,0 +1,330 @@
+package sinty.iride.tool
+
+import std.json
+import std.parse
+import std.text
+
+enum DecodeIssue {
+    Unknown
+    Missing
+    Unexpected
+    Character
+    Number
+    Overflow
+    Enum
+    Syntax
+    Duplicate
+    End
+    Depth
+}
+
+enum Shape {
+    Unknown
+    Manifest
+    Node
+    Shade
+    DarkSwap
+    Retouch
+    Shadow
+    Part
+    Track
+    Stack
+    Accents
+    DarkSwaps
+    Retouches
+    Parts
+    Tracks
+    Vec2
+    Vec4
+    Scalars
+    Real
+    UInt16
+    UInt32
+    Text
+    Rule
+    Kind
+    Ease
+}
+
+struct Field {
+    Shape Shape = .Unknown
+    Required bool = false
+    Nullable bool = false
+}
+
+fn manifestField(key String) Field {
+    if text.Equal(key, "format") return Field { Shape = .UInt32 Required = true }
+    if text.Equal(key, "canvas") return Field { Shape = .Vec2 Required = true }
+    if text.Equal(key, "box") return Field { Shape = .Vec4 Required = true }
+    if text.Equal(key, "stack") return Field { Shape = .Stack Required = true }
+    if text.Equal(key, "motion") return Field { Shape = .Parts }
+    if text.Equal(key, "dark") return Field { Shape = .DarkSwaps }
+    if text.Equal(key, "accent") return Field { Shape = .Accents }
+    Field {}
+}
+
+fn nodeField(key String) Field {
+    if text.Equal(key, "layer") || text.Equal(key, "rim") ||
+        text.Equal(key, "clip") || text.Equal(key, "piece") {
+        return Field { Shape = .Text Nullable = true }
+    }
+    if text.Equal(key, "retouch") return Field { Shape = .Retouches }
+    if text.Equal(key, "light") return Field { Shape = .Vec4 Nullable = true }
+    if text.Equal(key, "rule") return Field { Shape = .Rule }
+    if text.Equal(key, "shadow") return Field { Shape = .Shadow Nullable = true }
+    if text.Equal(key, "stack") return Field { Shape = .Stack Nullable = true }
+    Field {}
+}
+
+fn colorField(key String, accent bool) Field {
+    if text.Equal(key, "from") return Field { Shape = .Text Required = true }
+    if !accent && text.Equal(key, "to") return Field { Shape = .Text Required = true }
+    if accent && text.Equal(key, "shade") return Field { Shape = .Real }
+    if accent && text.Equal(key, "dark") return Field { Shape = .Real Nullable = true }
+    Field {}
+}
+
+fn editsField(key String) Field {
+    if text.Equal(key, "up_to") return Field { Shape = .UInt16 Required = true }
+    if text.Equal(key, "layer") return Field { Shape = .Text Nullable = true }
+    Field {}
+}
+
+fn shadowField(key String) Field {
+    if text.Equal(key, "color") return Field { Shape = .Text Required = true }
+    if text.Equal(key, "region") return Field { Shape = .Vec4 Required = true }
+    if text.Equal(key, "dx") || text.Equal(key, "dy") ||
+        text.Equal(key, "blur") || text.Equal(key, "opacity") {
+        return Field { Shape = .Real Required = true }
+    }
+    Field {}
+}
+
+fn partField(key String) Field {
+    if text.Equal(key, "piece") return Field { Shape = .Text Required = true }
+    if text.Equal(key, "origin") return Field { Shape = .Vec2 Required = true }
+    if text.Equal(key, "clip") return Field { Shape = .Vec4 Nullable = true }
+    if text.Equal(key, "tracks") return Field { Shape = .Tracks Required = true }
+    Field {}
+}
+
+fn trackField(key String) Field {
+    if text.Equal(key, "kind") return Field { Shape = .Kind Required = true }
+    if text.Equal(key, "from") return Field { Shape = .Scalars Required = true }
+    if text.Equal(key, "at") return Field { Shape = .UInt16 }
+    if text.Equal(key, "duration") return Field { Shape = .UInt16 Required = true }
+    if text.Equal(key, "ease") return Field { Shape = .Ease }
+    Field {}
+}
+
+fn expected(shape Shape, key String) Field {
+    match shape {
+        Manifest: manifestField(key)
+        Node: nodeField(key)
+        Shade: colorField(key, true)
+        DarkSwap: colorField(key, false)
+        Retouch: editsField(key)
+        Shadow: shadowField(key)
+        Part: partField(key)
+        Track: trackField(key)
+        _: Field {}
+    }
+}
+
+fn numberRequired(shape Shape) u32 {
+    match shape {
+        Manifest: 4
+        Node: 0
+        Shade: 1
+        DarkSwap: 2
+        Retouch: 1
+        Shadow: 6
+        Part: 3
+        Track: 3
+        _: 0
+    }
+}
+
+fn decodeObject($value json.Value, shape Shape) Result<void, DecodeIssue> {
+    const opened = objectValue($value) else { return .Err(.Unexpected) }
+    var obj = opened
+    var required u32 = 0
+    while obj.Len() != 0 {
+        const first = obj.FirstKey()
+        const key = match first {
+            None: { return .Err(.Unexpected) }
+            Some(name): name
+        }
+        const field = expected(shape, key)
+        const item = member(&obj, key)
+        if field.Required {
+            required += 1
+        }
+        if !hasValue(item) && field.Nullable continue
+        decodeShape($item, field.Shape) else p { return .Err(p) }
+    }
+    if required != numberRequired(shape) return .Err(.Missing)
+    .Ok
+}
+
+fn decodeArray($value json.Value, shape Shape, length u64) Result<void, DecodeIssue> {
+    const opened = match value {
+        Array(a): a
+        _: { return .Err(.Unexpected) }
+    }
+    var list = opened
+    if length != 0 && list.Len() != length return .Err(.Unexpected)
+    while list.Len() != 0 {
+        const item = nextValue(&list) else { return .Err(.Unexpected) }
+        decodeShape($item, shape) else p { return .Err(p) }
+    }
+    .Ok
+}
+
+fn fractionalDecimal(value String) bool {
+    const length = text.ByteLen(value)
+    var pastDot = false
+    var significant = false
+    var zeros i64 = 0
+    var places i64 = 0
+    var i u64 = 0
+    while i < length {
+        const c = text.ByteAt(value, i) else { return false }
+        i += 1
+        if c == 101 || c == 69 {
+            const sign = text.ByteAt(value, i) else { return false }
+            if sign == 43 { i += 1 }
+            const exponent = text.Slice(value, i, length) else { return false }
+            const n = parse.I64(exponent) else { return false }
+            return significant && places - zeros > n
+        }
+        if c == 46 { pastDot = true }
+        if c >= 48 && c <= 57 {
+            if pastDot { places += 1 }
+            if c == 48 {
+                zeros += 1
+            } else {
+                zeros = 0
+                significant = true
+            }
+        }
+    }
+    significant && places > zeros
+}
+
+fn decodeInteger(value String, max f64) Result<void, DecodeIssue> {
+    const n = parse.F64(value) else p {
+        return match p {
+            OutOfRange: .Err(.Overflow)
+            _: .Err(.Character)
+        }
+    }
+    if round(n) != n || fractionalDecimal(value) return .Err(.Number)
+    if !(n >= 0.0 && n <= max) return .Err(.Overflow)
+    .Ok
+}
+
+fn decodeNumber($value json.Value, shape Shape) Result<void, DecodeIssue> {
+    const token = numberText($value) else { return .Err(.Unexpected) }
+    match shape {
+        UInt16: decodeInteger(token, 65535.0)
+        UInt32: decodeInteger(token, 4294967295.0)
+        _: {
+            const n = parse.F64(token) else { return .Err(.Character) }
+            discard n
+            .Ok
+        }
+    }
+}
+
+fn tagIndex(token String, shape Shape) Result<u8, DecodeIssue> {
+    const rules [6]String = ["nonzero", "evenodd", "", "", "", ""]
+    const eases [6]String = ["out", "spring", "linear", "steps", "", ""]
+    const kinds [6]String = ["translate", "scale", "rotate", "tilt", "opacity", "reveal"]
+    match shape {
+        Rule: enumIndex(token, rules, 2)
+        Ease: enumIndex(token, eases, 4)
+        Kind: enumIndex(token, kinds, 6)
+        _: .Err(.Enum)
+    }
+}
+
+fn decodeTag($value json.Value, shape Shape) Result<void, DecodeIssue> {
+    const token = numberText($value) else { return .Err(.Unexpected) }
+    const index = tagIndex(token, shape) else p { return .Err(p) }
+    discard index
+    .Ok
+}
+
+fn enumIndex(token String, names [String], count u8) Result<u8, DecodeIssue> {
+    var i u8 = 0
+    while i < count {
+        if text.Equal(token, names[usize.From(i)]) return .Ok(i)
+        i += 1
+    }
+    const n = parse.U8(token) else { return .Err(.Enum) }
+    if n < count return .Ok(n)
+    .Err(.Enum)
+}
+
+fn decodeShape($value json.Value, shape Shape) Result<void, DecodeIssue> {
+    match shape {
+        Unknown: .Err(.Unknown)
+        Text: match value {
+            Text(s): {
+                discard s
+                .Ok
+            }
+            _: .Err(.Unexpected)
+        }
+        Real: decodeNumber($value, shape)
+        UInt16: decodeNumber($value, shape)
+        UInt32: decodeNumber($value, shape)
+        Rule: decodeTag($value, shape)
+        Kind: decodeTag($value, shape)
+        Ease: decodeTag($value, shape)
+        Stack: decodeArray($value, .Node, 0)
+        Accents: decodeArray($value, .Shade, 0)
+        DarkSwaps: decodeArray($value, .DarkSwap, 0)
+        Retouches: decodeArray($value, .Retouch, 0)
+        Parts: decodeArray($value, .Part, 0)
+        Tracks: decodeArray($value, .Track, 0)
+        Vec2: decodeArray($value, .Real, 2)
+        Vec4: decodeArray($value, .Real, 4)
+        Scalars: decodeArray($value, .Real, 0)
+        _: decodeObject($value, shape)
+    }
+}
+
+fn checkSchema(data String) Result<void, DecodeIssue> {
+    const value = json.Parse(data) else p {
+        return match p.Kind {
+            DuplicateKey: .Err(.Duplicate)
+            UnexpectedEnd: .Err(.End)
+            DepthLimit: .Err(.Depth)
+            _: .Err(.Syntax)
+        }
+    }
+    decodeShape($value, .Manifest)
+}
+
+fn schemaStatus(issue DecodeIssue) i32 {
+    match issue {
+        Unknown: -30
+        Missing: -31
+        Unexpected: -32
+        Character: -33
+        Number: -34
+        Overflow: -35
+        Enum: -36
+        Syntax: -37
+        Duplicate: -38
+        End: -39
+        Depth: -11
+    }
+}
+
+extern c fn Schema(data String) i32 as iride_tool_schema {
+    checkSchema(data) else p { return schemaStatus(p) }
+    0
+}

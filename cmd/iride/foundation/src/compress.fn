@@ -1,0 +1,28 @@
+package sinty.iride.tool
+
+import flate
+import std.bytes
+
+fn compressPixels(data *const u8, count usize) Result<PackedFile, PackIssue> {
+    const n = u64.From(count)
+    const input = bytes.CopyFromRaw(data, n) else { return .Err(.Allocation) }
+    const zipped = flate.Compress(.Zlib, flate.BestCompression(), input) else {
+        return .Err(.Corrupt)
+    }
+    const length = zipped.Len() else { return .Err(.Corrupt) }
+    const limit = nativeSize(length) else p { return .Err(p) }
+    const buffer = packingBuffer(limit) else p { return .Err(p) }
+    var out = buffer
+    zipped.CopyToRaw(out.Data, length) else { return .Err(.Corrupt) }
+    .Ok(out.take())
+}
+
+extern c fn CompressPixels(
+    data *const u8,
+    count usize,
+    &out PackedFile
+) i32 as iride_tool_compress_pixels {
+    const result = compressPixels(data, count) else p { return packingStatus(p) }
+    out = result
+    0
+}

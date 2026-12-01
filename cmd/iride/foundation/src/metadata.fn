@@ -1,0 +1,220 @@
+package sinty.iride.tool
+
+import std.json
+import std.text
+
+struct Meta {
+    Width f64
+    Height f64
+    Box RimBounds
+    Looks u32
+}
+
+fn darkAccent($values own json.Array) Result<bool, ManifestIssue> {
+    var list = values
+    while list.Len() != 0 {
+        const value = nextValue(&list) else p { return .Err(p) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        if hasValue(member(&row, "dark")) return .Ok(true)
+    }
+    .Ok(false)
+}
+
+fn lookBits(&m json.Object) Result<u32, ManifestIssue> {
+    const dark = arrayValue(member(&m, "dark")) else p { return .Err(p) }
+    const accents = arrayValue(member(&m, "accent")) else p { return .Err(p) }
+    var hasDark = dark.Len() != 0
+    const hasAccent = accents.Len() != 0
+    if !hasDark {
+        const alternate = darkAccent($accents) else p { return .Err(p) }
+        hasDark = alternate
+    }
+    var looks u32 = 0
+    if hasAccent {
+        looks = 6
+    }
+    if hasDark {
+        looks = looks | 8 | (looks << 3)
+    }
+    .Ok(looks)
+}
+
+fn readMeta(&m json.Object) Result<Meta, ManifestIssue> {
+    const canvas = numbers(member(&m, "canvas"), 2) else p { return .Err(p) }
+    const box = numbers(member(&m, "box"), 4) else p { return .Err(p) }
+    const looks = lookBits(&m) else p { return .Err(p) }
+    .Ok(Meta { Width = canvas[0] Height = canvas[1] Box = bounds(box) Looks = looks })
+}
+
+fn manifestObject(data String) Result<own json.Object, ManifestIssue> {
+    const decoded = json.Parse(data) else { return .Err(.Shape) }
+    objectValue($decoded)
+}
+
+extern c fn ReadMeta(data String, &meta Meta) i32 as iride_tool_metadata {
+    const opened = manifestObject(data) else p { return manifestStatus(p) }
+    var m = opened
+    const info = readMeta(&m) else p { return manifestStatus(p) }
+    meta = info
+    0
+}
+
+struct MotionLine {
+    Piece u8
+    Kind u8
+    Ease u8
+    At u16
+    Duration u16
+    From MotionVector
+}
+
+struct MotionCount {
+    Parts usize = 0
+    Tracks usize = 0
+}
+
+struct MotionOutput {
+    Position *MotionPosition
+    Lines *MotionLine
+    PartLimit usize
+    TrackLimit usize
+}
+
+fn easeIndex($value json.Value) Result<u8, ManifestIssue> {
+    if !hasValue(value) return .Ok(0)
+    const token = numberText($value) else p { return .Err(p) }
+    const index = tagIndex(token, .Ease) else { return .Err(.Track) }
+    .Ok(index)
+}
+
+fn kindIndex($value json.Value) Result<u8, ManifestIssue> {
+    const token = numberText($value) else p { return .Err(p) }
+    const index = tagIndex(token, .Kind) else { return .Err(.Track) }
+    .Ok(index)
+}
+
+fn readLine(&row json.Object, canvas f64, id u8) Result<MotionLine, ManifestIssue> {
+    const kind = kindIndex(member(&row, "kind")) else p { return .Err(p) }
+    const ease = easeIndex(member(&row, "ease")) else p { return .Err(p) }
+    const at = startTime(member(&row, "at")) else p { return .Err(p) }
+    const duration = uintValue(member(&row, "duration")) else p { return .Err(p) }
+    const start = u16.From(at) else error { return .Err(.Track) }
+    const span = u16.From(duration) else error { return .Err(.Track) }
+    const parsed = arrayValue(member(&row, "from")) else p { return .Err(p) }
+    const n = u32.From(parsed.Len()) else error { return .Err(.Track) }
+    const width = usize.From(n)
+    if width == 0 || width > 4 return .Err(.Track)
+    const vector = numberArray($parsed, width) else p { return .Err(p) }
+    var values = bounds(vector)
+    var scaled = MotionVector {}
+    TrackVector(canvas, kind, &values, &scaled)
+    .Ok(MotionLine {
+        Piece = id Kind = kind Ease = ease At = start Duration = span From = scaled
+    })
+}
+
+fn readMotionPosition(&row json.Object, canvas f64) Result<MotionPosition, ManifestIssue> {
+    const origin = numbers(member(&row, "origin"), 2) else p { return .Err(p) }
+    const clip = optionalNumbers(member(&row, "clip"), 4) else p { return .Err(p) }
+    const values = match clip {
+        Some(shape): shape
+        None: [0.0, 0.0, 0.0, 0.0]
+    }
+    const clipped = match clip {
+        Some(_): true
+        None: false
+    }
+    var box = bounds(values)
+    var position = MotionPosition { X = 0.0 Y = 0.0 Clip = MotionVector {} }
+    Position(canvas, origin[0], origin[1], clipped, &box, &position)
+    .Ok(position)
+}
+
+fn writeLines(
+    $values own json.Array,
+    &out MotionOutput,
+    &count MotionCount,
+    canvas f64,
+    piece u8
+) Result<void, ManifestIssue> {
+    var list = values
+    while list.Len() != 0 {
+        if count.Tracks == out.TrackLimit return .Err(.MotionLimit)
+        const value = nextValue(&list) else p { return .Err(p) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const line = readLine(&row, canvas, piece) else p { return .Err(p) }
+        // SAFETY: the caller provided TrackLimit writable entries.
+        unsafe {
+            *(out.Lines + count.Tracks) = line
+        }
+        count.Tracks += 1
+    }
+    .Ok
+}
+
+fn writePositions(
+    $values own json.Array,
+    &out MotionOutput,
+    &count MotionCount,
+    canvas f64
+) Result<void, ManifestIssue> {
+    var list = values
+    while list.Len() != 0 {
+        if count.Parts == out.PartLimit return .Err(.MotionLimit)
+        const value = nextValue(&list) else p { return .Err(p) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const position = readMotionPosition(&row, canvas) else p { return .Err(p) }
+        // SAFETY: the caller provided PartLimit writable entries.
+        unsafe {
+            *(out.Position + count.Parts) = position
+        }
+        const i = u8.From(count.Parts) else error { return .Err(.MotionLimit) }
+        const lines = arrayValue(member(&row, "tracks")) else p { return .Err(p) }
+        writeLines($lines, &out, &count, canvas, i) else p { return .Err(p) }
+        count.Parts += 1
+    }
+    .Ok
+}
+
+fn writeMotion(data String, &out MotionOutput, &count MotionCount) Result<void, ManifestIssue> {
+    const opened = manifestObject(data) else p { return .Err(p) }
+    var m = opened
+    const canvas = numbers(member(&m, "canvas"), 2) else p { return .Err(p) }
+    const parts = arrayValue(member(&m, "motion")) else p { return .Err(p) }
+    writePositions($parts, &out, &count, canvas[0])
+}
+
+extern c fn ReadMotion(
+    data String,
+    positions *MotionPosition,
+    partLimit usize,
+    tracks *MotionLine,
+    trackLimit usize,
+    &count MotionCount
+) i32 as iride_tool_read_motion {
+    var out = MotionOutput {
+        Position = positions Lines = tracks PartLimit = partLimit TrackLimit = trackLimit
+    }
+    count = MotionCount {}
+    writeMotion(data, &out, &count) else p { return manifestStatus(p) }
+    0
+}
+
+fn pieceAt(&m json.Object, index usize) Result<PieceRun, ManifestIssue> {
+    const opened = arrayValue(member(&m, "motion")) else p { return .Err(p) }
+    var list = opened
+    var i usize = 0
+    while i < index && list.Len() != 0 {
+        const item = nextValue(&list) else p { return .Err(p) }
+        discard item
+        i += 1
+    }
+    const item = nextValue(&list) else p { return .Err(p) }
+    const selected = objectValue($item) else p { return .Err(p) }
+    var part = selected
+    const name = stringValue(member(&part, "piece")) else p { return .Err(p) }
+    .Ok(pieceName(name, PieceRun {}))
+}

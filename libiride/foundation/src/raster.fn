@@ -1,0 +1,233 @@
+package sinty.iride
+
+extern c fn floor(value f64) f64 as floor
+
+struct RasterBox {
+    Left f64
+    Top f64
+    Right f64
+    Bottom f64
+}
+
+struct RasterArea {
+    Left u32
+    Top u32
+    Right u32
+    Bottom u32
+}
+
+struct RasterPiece {
+    X i32
+    Y i32
+    Width i32
+    Height i32
+}
+
+fn within(&box RasterBox, side f64, x f64, y f64) f64 {
+    var across = x - box.Left * side
+    const right = box.Right * side - x
+    if right < across {
+        across = right
+    }
+    var down = y - box.Top * side
+    const bottom = box.Bottom * side - y
+    if bottom < down {
+        down = bottom
+    }
+    unit(across + 0.5) * unit(down + 0.5)
+}
+
+fn texel(px *const u8, &piece RasterPiece, x i32, y i32, ch usize) f64 {
+    const i = x - piece.X
+    const j = y - piece.Y
+    if i < 0 || j < 0 || i >= piece.Width || j >= piece.Height return 0.0
+    const start = usize.From((j * piece.Width + i) * 4) else error {
+        panic("invalid motion texture offset")
+    }
+    f64.From(byteAt(px, start + ch))
+}
+
+fn interpolate(
+    px *const u8,
+    &piece RasterPiece,
+    x i32,
+    y i32,
+    fx f64,
+    fy f64,
+    cover f64,
+    ch usize
+) f64 {
+    const high = texel(px, &piece, x, y, ch) * (1.0 - fx) + texel(px, &piece, x + 1, y, ch) * fx
+    const low = texel(px, &piece, x, y + 1, ch) * (1.0 - fx) +
+        texel(px, &piece, x + 1, y + 1, ch) * fx
+    return (high * (1.0 - fy) + low * fy) * cover
+}
+
+fn roundedByte(value f64) u32 {
+    if value >= 255.0 return 255
+    if value <= 0.0 return 0
+    const whole = floor(value)
+    const number = u32.From(whole) else error {
+        panic("invalid motion channel")
+    }
+    if value - whole >= 0.5 return number + 1
+    number
+}
+
+fn composite(
+    out *u8,
+    at usize,
+    px *const u8,
+    &piece RasterPiece,
+    sx f64,
+    sy f64,
+    cover f64
+) void {
+    const left = floor(sx - 0.5 + 0.000001)
+    const top = floor(sy - 0.5 + 0.000001)
+    var fx = sx - 0.5 - left
+    var fy = sy - 0.5 - top
+    if fx < 0.0 {
+        fx = 0.0
+    }
+    if fy < 0.0 {
+        fy = 0.0
+    }
+    const x = i32.From(left) else error { panic("invalid motion sample x") }
+    const y = i32.From(top) else error { panic("invalid motion sample y") }
+    const alpha = interpolate(px, &piece, x, y, fx, fy, cover, 3)
+    const keep = 1.0 - alpha / 255.0
+    var ch usize = 0
+    while ch < 3 {
+        const value = interpolate(px, &piece, x, y, fx, fy, cover, ch)
+        write8(out, at + ch, roundedByte(value + f64.From(byteAt(out, at + ch)) * keep))
+        ch += 1
+    }
+    write8(out, at + 3, roundedByte(alpha + f64.From(byteAt(out, at + 3)) * keep))
+}
+
+struct Raster {
+    Piece RasterPiece
+    Inverse Matrix
+    Clip RasterBox
+    Reveal RasterBox
+    Revealed bool
+    Opacity f64
+}
+
+fn drawPixel(out *u8, px *const u8, side u32, &r Raster, i u32, j u32) void {
+    const size = f64.From(side)
+    const x = f64.From(i) + 0.5
+    const y = f64.From(j) + 0.5
+    const m = r.Inverse
+    const w = m.G * x + m.H * y + m.I
+    if w <= 0.0 return
+    const sx = (m.A * x + m.B * y + m.C) / w
+    const sy = (m.D * x + m.E * y + m.F) / w
+    if !(sx > -1.0 && sy > -1.0 && sx < size + 1.0 && sy < size + 1.0) return
+    var cover = r.Opacity * within(&r.Clip, size, x, y)
+    if r.Revealed {
+        cover *= within(&r.Reveal, size, sx, sy)
+    }
+    if cover > 0.0 {
+        composite(out, usize.From((j * side + i) * 4), px, &r.Piece, sx, sy, cover)
+    }
+}
+
+extern c fn DrawRaster(
+    out *u8,
+    side u32,
+    px *const u8,
+    &r Raster,
+    &area RasterArea
+) void as iride_core_draw_raster {
+    var j = area.Top
+    while j < area.Bottom {
+        var i = area.Left
+        while i < area.Right {
+            drawPixel(out, px, side, &r, i, j)
+            i += 1
+        }
+        j += 1
+    }
+}
+
+extern c fn SettleRaster(
+    out *u8,
+    pixels *const u8,
+    size usize,
+    near f64
+) void as iride_core_settle {
+    var i usize = 0
+    while i < size {
+        const was = f64.From(byteAt(out, i))
+        const next = f64.From(byteAt(pixels, i))
+        write8(out, i, roundedByte(was + (next - was) * near))
+        i += 1
+    }
+}
+
+fn clampPixel(value f64, side f64) u32 {
+    if value <= 0.0 return 0
+    var limited = value
+    if limited > side {
+        limited = side
+    }
+    const pixel = u32.From(limited) else error { panic("invalid raster boundary") }
+    pixel
+}
+
+fn extendBox(&box RasterBox, x f64, y f64) void {
+    if x - 1.0 < box.Left {
+        box.Left = x - 1.0
+    }
+    if y - 1.0 < box.Top {
+        box.Top = y - 1.0
+    }
+    if x + 1.0 > box.Right {
+        box.Right = x + 1.0
+    }
+    if y + 1.0 > box.Bottom {
+        box.Bottom = y + 1.0
+    }
+}
+
+extern c fn Reach(
+    &m Matrix,
+    &piece RasterPiece,
+    side u32,
+    &area RasterArea
+) void as iride_core_reach {
+    const size = f64.From(side)
+    var box = RasterBox { Left = size Top = size Right = 0.0 Bottom = 0.0 }
+    var corner u32 = 0
+    while corner < 4 {
+        var x = f64.From(piece.X) - 1.0
+        var y = f64.From(piece.Y) - 1.0
+        if (corner & 1) != 0 {
+            x = f64.From(piece.X + piece.Width + 1)
+        }
+        if (corner & 2) != 0 {
+            y = f64.From(piece.Y + piece.Height + 1)
+        }
+        const w = m.G * x + m.H * y + m.I
+        if w <= 0.000001 {
+            area = RasterArea { Left = 0 Top = 0 Right = side Bottom = side }
+            return
+        }
+        const sx = (m.A * x + m.B * y + m.C) / w
+        const sy = (m.D * x + m.E * y + m.F) / w
+        extendBox(&box, sx, sy)
+        corner += 1
+    }
+    area.Left = clampPixel(floor(box.Left), size)
+    area.Top = clampPixel(floor(box.Top), size)
+    area.Right = clampPixel(-floor(-box.Right), size)
+    area.Bottom = clampPixel(-floor(-box.Bottom), size)
+    if area.Right < area.Left {
+        area.Right = area.Left
+    }
+    if area.Bottom < area.Top {
+        area.Bottom = area.Top
+    }
+}

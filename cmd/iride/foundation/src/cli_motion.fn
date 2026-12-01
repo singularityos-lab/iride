@@ -1,0 +1,159 @@
+package sinty.iride.tool
+
+struct MotionBatch {
+    Rows *void
+    Count u16 = 0
+
+    fn drop(&self) void {
+        // SAFETY: each initialized row owns one compressed pixel allocation.
+        unsafe {
+            const rows = frameTable(self.Rows)
+            var i usize = 0
+            while i < usize.From(self.Count) {
+                const row = *(rows + i)
+                freeCrop(row.Compressed.Data)
+                i += 1
+            }
+            freeCrop(rows)
+        }
+    }
+}
+
+fn motionBatch() Result<own MotionBatch, String> {
+    // SAFETY: the empty row is used only to establish the C ABI stride.
+    unsafe {
+        const sample = MotionFrame {
+            Side = 0 X = 0 Y = 0 Width = 0 Height = 0
+            Compressed = Payload { Data = null<*u8>() Count = 0 }
+        }
+        const rows = frameRows(720, rowWidth([sample, sample]))
+        if isNull(rows) return .Err("OutOfMemory")
+        return .Ok(own MotionBatch { Rows = rows })
+    }
+}
+
+struct MotionStorage {
+    Positions *void
+    Tracks *void
+
+    fn drop(&self) void {
+        // SAFETY: this storage owns both tables.
+        unsafe {
+            freeCrop(self.Positions)
+            freeCrop(self.Tracks)
+        }
+    }
+}
+
+fn motionStorage() Result<own MotionStorage, String> {
+    const position = MotionPosition { X = 0.0 Y = 0.0 Clip = MotionVector {} }
+    const track = MotionLine {
+        Piece = 0 Kind = 0 Ease = 0 At = 0 Duration = 0 From = MotionVector {}
+    }
+    // SAFETY: the allocation widths come from two adjacent elements of each C ABI type.
+    unsafe {
+        const p = positionRows(20, rowWidth([position, position]))
+        if isNull(p) return .Err("OutOfMemory")
+        const t = trackRows(48, rowWidth([track, track]))
+        if isNull(t) {
+            freeCrop(p)
+            return .Err("OutOfMemory")
+        }
+        return .Ok(own MotionStorage { Positions = p Tracks = t })
+    }
+}
+
+fn framePayload(
+    &src IconSource,
+    colors String,
+    side u16,
+    piece usize
+) Result<MotionFrame, String> {
+    const svg = sourceSvg(&src, colors, side, true, piece) else p { return .Err(p) }
+    // SAFETY: the crop owns independently allocated pixels and compression copies the span.
+    unsafe {
+        var crop = CroppedImage { Bounds = PixelBounds {} Data = null<*u8>() Length = 0 }
+        const status = RenderCrop(svg.Data, svg.Length - 1, side, samplesFor(side), &crop)
+        if status != 0 return .Err(rasterError(status))
+        const packed = compressPixels(crop.Data, crop.Length)
+        DropCrop(crop.Data)
+        const zipped = packed else p { return .Err(packError(p)) }
+        var owner = ownedPacked(zipped)
+        const blob = rawPayload(&owner) else p { return .Err(p) }
+        const x = u16.From(crop.Bounds.X) else { return .Err("Corrupt") }
+        const y = u16.From(crop.Bounds.Y) else { return .Err("Corrupt") }
+        const w = u16.From(crop.Bounds.Width) else { return .Err("Corrupt") }
+        const h = u16.From(crop.Bounds.Height) else { return .Err("Corrupt") }
+        discard owner.take()
+        return .Ok(MotionFrame { Side = side X = x Y = y Width = w Height = h Compressed = blob })
+    }
+}
+
+fn fillFrames(
+    &out MotionBatch,
+    &src IconSource,
+    colors String,
+    parts usize
+) Result<void, String> {
+    const sizes = buildSizes()
+    for side in sizes {
+        if side < 32 || side > 256 continue
+        var piece usize = 0
+        while piece < parts {
+            const frame = framePayload(&src, colors, side, piece) else p { return .Err(p) }
+            // SAFETY: the table holds 36 sizes times the maximum 20 pieces.
+            unsafe {
+                const rows = frameTable(out.Rows)
+                *(rows + usize.From(out.Count)) = frame
+            }
+            out.Count += 1
+            piece += 1
+        }
+    }
+    .Ok
+}
+
+fn writeClip(
+    &frames MotionBatch,
+    &storage MotionStorage,
+    &counts MotionCount
+) Result<own PackingBuffer, String> {
+    const n = u8.From(counts.Parts) else { return .Err("MotionLimit") }
+    const t = u8.From(counts.Tracks) else { return .Err("MotionLimit") }
+    // SAFETY: all three allocations own at least the declared number of initialized rows.
+    unsafe {
+        var rows = MotionRows {
+            Pieces = positionTable(storage.Positions)
+            Tracks = trackTable(storage.Tracks)
+            Frames = frameTable(frames.Rows)
+            PieceCount = n TrackCount = t FrameCount = frames.Count
+        }
+        const packed = packMotion(&rows) else p { return .Err(packError(p)) }
+        return .Ok(ownedPacked(packed))
+    }
+}
+
+fn compileMotion(&src IconSource, colors String) Result<own PackingBuffer, String> {
+    const allocated = motionStorage() else issue { return .Err(issue) }
+    var tables = allocated
+    var counts = MotionCount {}
+    // SAFETY: The tables are correctly aligned and hold 20 positions and 48 tracks.
+    unsafe {
+        var out = MotionOutput {
+            Position = positionTable(tables.Positions)
+            Lines = trackTable(tables.Tracks)
+            PartLimit = 20 TrackLimit = 48
+        }
+        writeMotion(src.Data, &out, &counts) else issue {
+            return .Err(manifestError(issue))
+        }
+    }
+    if counts.Parts == 0 {
+        const empty = packingBuffer(0) else issue { return .Err(packError(issue)) }
+        return .Ok($empty)
+    }
+    const made = motionBatch() else issue { return .Err(issue) }
+    var frames = made
+    fillFrames(&frames, &src, colors, counts.Parts) else issue { return .Err(issue) }
+    writeClip(&frames, &tables, &counts)
+}

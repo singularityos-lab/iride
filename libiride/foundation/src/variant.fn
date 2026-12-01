@@ -1,0 +1,217 @@
+package sinty.iride
+
+fn header() usize { 8 }
+fn entry() usize { 16 }
+fn slots() usize { 6 }
+
+struct VariantRow {
+    Scheme u8
+    Accent u8
+    Offset usize
+    Length usize
+    Crc u32
+}
+
+fn byteAt(data *const u8, at usize) u8 {
+    // SAFETY: the caller bounds at by the readable byte count.
+    unsafe {
+        return *(data + at)
+    }
+}
+
+fn read16(data *const u8, at usize) u32 {
+    u32.From(byteAt(data, at)) | (u32.From(byteAt(data, at + 1)) << 8)
+}
+
+fn read32(data *const u8, at usize) u32 {
+    read16(data, at) | (read16(data, at + 2) << 16)
+}
+
+fn crc32(data *const u8, offset usize, size usize) u32 {
+    var crc u32 = 4294967295
+    var i usize = 0
+    while i < size {
+        crc = crc ^ u32.From(byteAt(data, offset + i))
+        var bit u8 = 0
+        while bit < 8 {
+            const low = crc & 1
+            crc = (crc >> 1) ^ (low * 3988292384)
+            bit += 1
+        }
+        i += 1
+    }
+    crc ^ 4294967295
+}
+
+extern c fn OpenVariants(data *const u8, size usize, at usize) i32 as iride_core_open_variants {
+    if at > size || size - at < 6 return 0
+    if read32(data, at) != 1096176201 || read16(data, at + 4) != 82 return 0
+    if size - at < header() return -1
+    const n = usize.From(read16(data, at + 6))
+    if n == 0 || n >= slots() || size - at < header() + n * entry() return -1
+    const count = i32.From(n) else error {
+        panic("variant count exceeds its limit")
+    }
+    count
+}
+
+extern c fn ReadVariant(
+    data *const u8,
+    size usize,
+    at usize,
+    n usize,
+    i usize,
+    &row VariantRow
+) bool as iride_core_read_variant {
+    readVariant(data, size, at, n, i, &row)
+}
+
+fn readVariant(
+    data *const u8,
+    size usize,
+    at usize,
+    n usize,
+    i usize,
+    &row VariantRow
+) bool {
+    if i >= n || n >= slots() || at > size || size - at < header() + n * entry() return false
+    const e = at + header() + i * entry()
+    const scheme = byteAt(data, e)
+    const accent = byteAt(data, e + 1)
+    if scheme > 1 || accent > 2 || (scheme == 0 && accent == 0) return false
+    if read16(data, e + 2) != 0 return false
+    const offset = usize.From(read32(data, e + 4))
+    const len = usize.From(read32(data, e + 8))
+    if len == 0 || offset < at + header() + n * entry() || offset > size return false
+    if len > size - offset return false
+    row.Scheme = scheme
+    row.Accent = accent
+    row.Offset = offset
+    row.Length = len
+    row.Crc = read32(data, e + 12)
+    true
+}
+
+extern c fn VerifyVariants(
+    data *const u8,
+    size usize,
+    at usize,
+    n usize
+) bool as iride_core_verify_variants {
+    var seen u32 = 0
+    var i usize = 0
+    while i < n {
+        var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+        if !readVariant(data, size, at, n, i, &row) return false
+        const bit u32 = 1 << (u32.From(row.Scheme) * 3 + u32.From(row.Accent))
+        if (seen & bit) != 0 || crc32(data, row.Offset, row.Length) != row.Crc return false
+        seen = seen | bit
+        i += 1
+    }
+    const light = seen & 6
+    const dark = seen & 48
+    (light == 0 || light == 6) && (dark == 0 || dark == 48)
+}
+
+fn blend(black u8, white u8, weight u32) u8 {
+    const value = (u32.From(black) * (255 - weight) + u32.From(white) * weight + 127) / 255
+    const channel = u8.From(value) else error {
+        panic("accent channel exceeds u8")
+    }
+    channel
+}
+
+extern c fn Tint(
+    black *const u8,
+    white *const u8,
+    size usize,
+    whiteSize usize,
+    rgb u32,
+    out *u8,
+    capacity usize
+) i32 as iride_core_tint {
+    if size % 4 != 0 || whiteSize != size return -1
+    if capacity < size return -2
+    var i usize = 0
+    while i < size {
+        // SAFETY: each input and the output has room for this entire pixel.
+        unsafe {
+            *(out + i) = blend(byteAt(black, i), byteAt(white, i), rgb & 255)
+            *(out + i + 1) = blend(byteAt(black, i + 1), byteAt(white, i + 1), (rgb >> 8) & 255)
+            *(out + i + 2) = blend(byteAt(black, i + 2), byteAt(white, i + 2), (rgb >> 16) & 255)
+            *(out + i + 3) = byteAt(black, i + 3)
+        }
+        i += 4
+    }
+    0
+}
+
+fn write8(out *u8, at usize, value u32) void {
+    const byte = u8.From(value & 255) else error {
+        panic("masked variant byte exceeds u8")
+    }
+    // SAFETY: the caller bounds at by the writable byte count.
+    unsafe {
+        *(out + at) = byte
+    }
+}
+
+fn write32(out *u8, at usize, value u32) void {
+    write8(out, at, value)
+    write8(out, at + 1, value >> 8)
+    write8(out, at + 2, value >> 16)
+    write8(out, at + 3, value >> 24)
+}
+
+extern c fn WriteVariantHeader(
+    out *u8,
+    size usize,
+    at usize,
+    n u8
+) bool as iride_core_write_variant_header {
+    const count = usize.From(n)
+    if n == 0 || count >= slots() || at > size return false
+    if size - at < header() + count * entry() return false
+    write32(out, at, 1096176201)
+    write8(out, at + 4, 82)
+    write8(out, at + 5, 0)
+    write8(out, at + 6, u32.From(n))
+    write8(out, at + 7, 0)
+    true
+}
+
+extern c fn WriteVariant(
+    out *u8,
+    size usize,
+    e usize,
+    at u32,
+    data *const u8,
+    len u32,
+    scheme u8,
+    accent u8
+) bool as iride_core_write_variant {
+    if e > size || size - e < entry() || !writeBlob(out, size, e + 4, at, data, len) return false
+    write8(out, e, u32.From(scheme))
+    write8(out, e + 1, u32.From(accent))
+    write8(out, e + 2, 0)
+    write8(out, e + 3, 0)
+    true
+}
+
+fn writeBlob(out *u8, size usize, e usize, at u32, data *const u8, len u32) bool {
+    const offset = usize.From(at)
+    const length = usize.From(len)
+    if offset > size || length > size - offset return false
+    write32(out, e, at)
+    write32(out, e + 4, len)
+    write32(out, e + 8, crc32(data, 0, length))
+    var i usize = 0
+    // SAFETY: the offset and length fit out, and data provides length bytes.
+    unsafe {
+        while i < length {
+            *(out + offset + i) = byteAt(data, i)
+            i += 1
+        }
+    }
+    true
+}

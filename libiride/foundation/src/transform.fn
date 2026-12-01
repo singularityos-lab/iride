@@ -1,0 +1,80 @@
+package sinty.iride
+
+struct Matrix {
+    A f64 = 0.0
+    B f64 = 0.0
+    C f64 = 0.0
+    D f64 = 0.0
+    E f64 = 0.0
+    F f64 = 0.0
+    G f64 = 0.0
+    H f64 = 0.0
+    I f64 = 0.0
+}
+
+struct Projection {
+    OriginX f64
+    OriginY f64
+    MoveX f64
+    MoveY f64
+    ScaleX f64
+    ScaleY f64
+    RotateCos f64
+    RotateSin f64
+    TiltCos f64
+    TiltSin f64
+}
+
+extern c fn Transform(
+    &p Projection,
+    side f64,
+    &forward Matrix,
+    &inverse Matrix
+) bool as iride_core_transform {
+    const ox = p.OriginX * side
+    const oy = p.OriginY * side
+    const xx = p.RotateCos * p.ScaleX
+    const xy = -p.RotateSin * p.ScaleY
+    const flatX = p.RotateSin * p.ScaleX
+    const flatY = p.RotateCos * p.ScaleY
+    const x = ox + p.MoveX * side - xx * ox - xy * oy
+    const yx = flatX * p.TiltCos
+    const yy = flatY * p.TiltCos
+    const y = oy + p.MoveY * side - yx * ox - yy * oy
+    const d = 3.28 * side
+    const zx = flatX * p.TiltSin / d
+    const zy = flatY * p.TiltSin / d
+    const z = -zx * ox - zy * oy
+    const centre = side / 2.0
+
+    const m = Matrix {
+        A = xx - centre * zx
+        B = xy - centre * zy
+        C = x - centre * z
+        D = yx - centre * zx
+        E = yy - centre * zy
+        F = y - centre * z
+        G = 0.0 - zx
+        H = 0.0 - zy
+        I = 1.0 - z
+    }
+    const a = m.E * m.I - m.F * m.H
+    const b = m.F * m.G - m.D * m.I
+    const c = m.D * m.H - m.E * m.G
+    const det = m.A * a + m.B * b + m.C * c
+    if det > -0.000001 && det < 0.000001 return false
+
+    forward = m
+    inverse = Matrix {
+        A = a / det
+        B = (m.C * m.H - m.B * m.I) / det
+        C = (m.B * m.F - m.C * m.E) / det
+        D = b / det
+        E = (m.A * m.I - m.C * m.G) / det
+        F = (m.C * m.D - m.A * m.F) / det
+        G = c / det
+        H = (m.B * m.G - m.A * m.H) / det
+        I = (m.A * m.E - m.B * m.D) / det
+    }
+    true
+}

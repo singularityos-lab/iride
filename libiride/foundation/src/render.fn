@@ -1,0 +1,145 @@
+package sinty.iride
+
+extern c fn Samples(side u16) u16 as iride_core_samples {
+    if side == 0 return 1
+    const cap u16 = 1024 / side
+    if cap == 0 return 1
+    if cap > 16 return 16
+    cap
+}
+
+fn averageChannel(
+    data *const u8,
+    start usize,
+    row usize,
+    n usize,
+    channel usize
+) u32 {
+    var sum u32 = 0
+    var y usize = 0
+    while y < n {
+        const at = start + y * row + channel
+        var x usize = 0
+        while x < n {
+            sum += u32.From(byteAt(data, at + x * 4))
+            x += 1
+        }
+        y += 1
+    }
+    sum
+}
+
+extern c fn Average(
+    data *const u8,
+    size usize,
+    out *u8,
+    room usize,
+    side u16,
+    samples u16
+) bool as iride_core_average {
+    const n = usize.From(samples)
+    const s = usize.From(side)
+    if n == 0 || n > 16 || s == 0 || s > 1024 / n return false
+    const wide = s * n
+    if size < wide * wide * 4 || room < s * s * 4 return false
+    const count = u32.From(samples) * u32.From(samples)
+    var y usize = 0
+    while y < s {
+        var x usize = 0
+        while x < s {
+            const start = (y * n * wide + x * n) * 4
+            const target = (y * s + x) * 4
+            var ch usize = 0
+            while ch < 4 {
+                const sum = averageChannel(data, start, wide * 4, n, ch)
+                write8(out, target + ch, (sum + count / 2) / count)
+                ch += 1
+            }
+            x += 1
+        }
+        y += 1
+    }
+    true
+}
+
+struct PixelBounds {
+    X u32 = 0
+    Y u32 = 0
+    Width u32 = 0
+    Height u32 = 0
+}
+
+struct PixelEdge {
+    Left u32
+    Top u32
+    Right u32 = 0
+    Bottom u32 = 0
+}
+
+fn expandPixel(&edge PixelEdge, x u32, y u32) void {
+    if x < edge.Left {
+        edge.Left = x
+    }
+    if x >= edge.Right {
+        edge.Right = x + 1
+    }
+    if y < edge.Top {
+        edge.Top = y
+    }
+    if y >= edge.Bottom {
+        edge.Bottom = y + 1
+    }
+}
+
+extern c fn PixelCrop(
+    data *const u8,
+    size usize,
+    side u16,
+    &bounds PixelBounds
+) bool as iride_core_pixel_crop {
+    const s = u32.From(side)
+    if s == 0 || s > 1024 || size < usize.From(s * s * 4) return false
+    var edge = PixelEdge { Left = s Top = s }
+    var y u32 = 0
+    while y < s {
+        var x u32 = 0
+        while x < s {
+            if byteAt(data, usize.From((y * s + x) * 4 + 3)) != 0 {
+                expandPixel(&edge, x, y)
+            }
+            x += 1
+        }
+        y += 1
+    }
+    if edge.Right == 0 return false
+    bounds = PixelBounds {
+        X = edge.Left Y = edge.Top Width = edge.Right - edge.Left Height = edge.Bottom - edge.Top
+    }
+    true
+}
+
+extern c fn CopyCrop(
+    data *const u8,
+    size usize,
+    side u16,
+    &crop PixelBounds,
+    out *u8,
+    room usize
+) bool as iride_core_copy_crop {
+    const s = u32.From(side)
+    if s == 0 || s > 1024 || size < usize.From(s * s * 4) return false
+    if crop.X > s || crop.Y > s || crop.Width > s - crop.X || crop.Height > s - crop.Y return false
+    if room < usize.From(crop.Width * crop.Height * 4) return false
+    var y u32 = 0
+    while y < crop.Height {
+        const start = usize.From(((crop.Y + y) * s + crop.X) * 4)
+        const dest = usize.From(y * crop.Width * 4)
+        var x usize = 0
+        while x < usize.From(crop.Width * 4) {
+            write8(out, dest + x, u32.From(byteAt(data, start + x)))
+            x += 1
+        }
+        y += 1
+    }
+    true
+}

@@ -1,0 +1,71 @@
+package sinty.iride
+
+extern c fn LoaderReserve(
+    size usize,
+    count usize,
+    current usize,
+    &capacity usize
+) i32 as iride_core_loader_reserve {
+    const limit usize = 33554432
+    if size > limit || count > limit - size return -22
+    const needed = size + count
+    if needed <= current {
+        capacity = current
+        return 0
+    }
+    var next usize = 4096
+    while next < needed {
+        next *= 2
+    }
+    capacity = next
+    0
+}
+
+extern c fn LoaderInspect(
+    data *const u8,
+    size usize,
+    &largest ImageRow
+) i32 as iride_core_loader_inspect {
+    // SAFETY: the loader supplies size readable bytes for the accumulated chunks.
+    unsafe {
+        if Check(data, size) != 0 return -22
+    }
+    var layout = Layout { Table = 0 Count = 0 }
+    if readLayout(data, size, &layout) != 0 return -22
+    if !readImageRow(data, size, layout.Table + (layout.Count - 1) * 16, &largest) return -22
+    0
+}
+
+fn square(data *const u8, size usize, side u32) bool {
+    if side == 0 || side > 2048 || size < 24 return false
+    if pngWord(data, 0) != 2303741511 || pngWord(data, 4) != 218765834 return false
+    pngWord(data, 16) == side && pngWord(data, 20) == side
+}
+
+extern c fn LoaderChoose(
+    data *const u8,
+    size usize,
+    width i32,
+    height i32,
+    &chosen ImageRow
+) i32 as iride_core_loader_choose {
+    if width == 0 || height == 0 return -61
+    var requested i32 = 1
+    if width > requested {
+        requested = width
+    }
+    if height > requested {
+        requested = height
+    }
+    const pixels = u32.From(requested) else error { return -22 }
+    var row = emptyImage()
+    // SAFETY: the loader supplies a readable span and a row returned by LoaderInspect.
+    unsafe {
+        if PickImage(data, size, pixels, &row) == 0 {
+            chosen = row
+        }
+        if chosen.Data.Offset > size || chosen.Data.Length > size - chosen.Data.Offset return -22
+        if !square(data + chosen.Data.Offset, chosen.Data.Length, chosen.Side) return -22
+    }
+    0
+}

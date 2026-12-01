@@ -1,0 +1,62 @@
+package sinty.iride.tool
+
+import std.fs
+import std.io
+import std.text
+
+fn usage() String {
+    "usage: iride build SOURCE OUT.iride\n" +
+        "       iride check SOURCE|FILE.iride\n" +
+        "       iride export FILE.iride DIR [CONTEXT]\n"
+}
+
+fn fail(message String) i32 {
+    discard io.WriteStderrText("iride: " + message + "\n")
+    1
+}
+
+fn checkPath(file String) Result<void, String> {
+    const dir = fs.IsDirectory(file) else problem {
+        return match problem {
+            NotFound: .Err("FileNotFound")
+            Permission: .Err("AccessDenied")
+            _: .Err("InputOutput")
+        }
+    }
+    if dir {
+        const compiled = compileSource(file) else p { return .Err(p) }
+        discard compiled
+        return .Ok
+    }
+    const opened = openCompiled(file) else p { return .Err(p) }
+    var payload = opened
+    checkFile(&payload)
+}
+
+fn buildFile(from String, to String) Result<void, String> {
+    const compiled = compileSource(from) else p { return .Err(p) }
+    saveFile(to, compiled.Data, compiled.Length)
+}
+
+fn main(args [String]) i32 {
+    const n = len(args)
+    if n < 2 return fail("missing arguments\n" + usage())
+    RenderInit()
+    const command = text.Copy(args[0])
+    const from = text.Copy(args[1])
+    if text.Equal(command, "build") && n == 3 {
+        buildFile(from, args[2]) else p { return fail(from + ": " + p) }
+        return 0
+    }
+    if text.Equal(command, "check") && n == 2 {
+        checkPath(from) else p { return fail(from + ": " + p) }
+        return 0
+    }
+    if text.Equal(command, "export") && (n == 3 || n == 4) {
+        var context = "apps"
+        if n == 4 { context = text.Copy(args[3]) }
+        exportCompiled(from, args[2], context) else p { return fail(from + ": " + p) }
+        return 0
+    }
+    fail("unknown command\n" + usage())
+}

@@ -1,0 +1,75 @@
+package sinty.iride.tool
+
+import std.format
+import std.text
+
+struct ShadowShape {
+    X f64
+    Y f64
+    Blur f64
+    Opacity f64
+    Region RimBounds
+}
+
+fn shadowMarkup(
+    &out text.Builder,
+    tag String,
+    &shape ShadowShape,
+    color String
+) void {
+    discard out.Write("<defs><filter id=\"" + tag + "\" x=\"" +
+        format.F64(shape.Region.Left) + "\" y=\"" + format.F64(shape.Region.Top) +
+        "\" width=\"" + format.F64(shape.Region.Right) + "\" height=\"" +
+        format.F64(shape.Region.Bottom) + "\" ")
+    discard out.Write("filterUnits=\"userSpaceOnUse\" color-interpolation-filters=\"sRGB\">")
+    discard out.Write("<feDropShadow dx=\"" + format.F64(shape.X) + "\" dy=\"" +
+        format.F64(shape.Y) + "\" stdDeviation=\"" + format.F64(shape.Blur) +
+        "\" flood-color=\"" + color + "\" flood-opacity=\"" +
+        format.F64(shape.Opacity) + "\"/></filter></defs>")
+}
+
+fn clipMarkup(&out text.Builder, tag String, path String, evenodd bool) Result<void, PathError> {
+    const safe = shiftPath(path, 0.0, 0.0) else p { return .Err(p) }
+    var rule = "nonzero"
+    if evenodd {
+        rule = "evenodd"
+    }
+    discard out.Write("<defs><clipPath id=\"" + tag + "\"><path d=\"")
+    discard out.Write(safe)
+    discard out.Write("\" clip-rule=\"" + rule + "\"/></clipPath></defs>")
+    .Ok
+}
+
+extern c fn GroupOpen(
+    id usize,
+    shaded bool,
+    &shade ShadowShape,
+    ink String,
+    colors String,
+    clipped bool,
+    path String,
+    evenodd bool,
+    &result String
+) i32 as iride_tool_group_open {
+    const index = format.Usize(id)
+    const drop = "shadow" + index
+    const clip = "clip" + index
+    var out = text.NewBuilder()
+    if shaded {
+        shadowMarkup(&out, drop, &shade, paint(ink, colors))
+    }
+    if clipped {
+        clipMarkup(&out, clip, path, evenodd) else { return -3 }
+    }
+    discard out.Write("<g")
+    if clipped {
+        discard out.Write(" clip-path=\"url(#" + clip + ")\"")
+    }
+    if shaded {
+        discard out.Write(" filter=\"url(#" + drop + ")\"")
+    }
+    discard out.Write(">")
+    const markup = out.Finish() else { return -1 }
+    result = markup
+    0
+}

@@ -1,0 +1,121 @@
+package sinty.iride.tool
+
+import std.json
+import std.text
+
+fn gray(shade f64, accent u32) String {
+    var weight = 0.0
+    if accent == 1 {
+        weight = greater(0.0, shade)
+    } else {
+        weight = 1.0 - greater(0.0, -shade)
+    }
+    const level = u64.From(round(255.0 * weight)) else error { return "#000000" }
+    const digits = "0123456789abcdef"
+    const high = nameByte(digits, level >> 4)
+    const low = nameByte(digits, level & 15)
+    var color = text.NewBuilder()
+    discard color.Write("#")
+    var i u32 = 0
+    while i < 3 {
+        discard color.WriteCodePoint(high)
+        discard color.WriteCodePoint(low)
+        i += 1
+    }
+    const hex = color.Finish() else { return "#000000" }
+    hex
+}
+
+fn accentColor(&row json.Object, scheme u32, accent u32) Result<String, ManifestIssue> {
+    const pale = shadeValue(member(&row, "shade"), 0.0) else p { return .Err(p) }
+    if scheme == 0 return .Ok(gray(pale, accent))
+    const dark = shadeValue(member(&row, "dark"), pale) else p { return .Err(p) }
+    .Ok(gray(dark, accent))
+}
+
+fn paletteReads(
+    $entries own json.Array,
+    &out text.Builder,
+    scheme u32,
+    accent u32
+) Result<void, ManifestIssue> {
+    var list = entries
+    while list.Len() != 0 {
+        const value = nextValue(&list) else p { return .Err(p) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const src = stringValue(member(&row, "from")) else p { return .Err(p) }
+        const from = requiredText($src) else p { return .Err(p) }
+        if !validColor(from) return .Err(.Color)
+        discard out.Write(colorKey(from))
+        if accent == 0 {
+            const dest = stringValue(member(&row, "to")) else p { return .Err(p) }
+            const to = requiredText($dest) else p { return .Err(p) }
+            if !validColor(to) return .Err(.Color)
+            discard out.Write(to)
+        } else {
+            const to = accentColor(&row, scheme, accent) else p { return .Err(p) }
+            discard out.Write(to)
+        }
+    }
+    .Ok
+}
+
+fn buildPalette(data String, scheme u32, accent u32) Result<String, ManifestIssue> {
+    if scheme == 0 && accent == 0 return .Ok("")
+    const value = json.Parse(data) else { return .Err(.Shape) }
+    const opened = objectValue($value) else p { return .Err(p) }
+    var manifest = opened
+    var colors = text.NewBuilder()
+    if accent != 0 {
+        const shades = arrayValue(member(&manifest, "accent")) else p { return .Err(p) }
+        paletteReads($shades, &colors, scheme, accent) else p { return .Err(p) }
+    }
+    if scheme != 0 {
+        const swaps = arrayValue(member(&manifest, "dark")) else p { return .Err(p) }
+        paletteReads($swaps, &colors, scheme, 0) else p { return .Err(p) }
+    }
+    const result = colors.Finish() else { return .Err(.Shape) }
+    .Ok(result)
+}
+
+extern c fn Palette(data String, scheme u32, accent u32, &out String) i32 as iride_tool_palette {
+    const colors = buildPalette(data, scheme, accent) else p { return manifestStatus(p) }
+    out = colors
+    0
+}
+
+fn colorMatch(input String, from u64, palette String, entry u64) bool {
+    var i u64 = 0
+    while i < 7 {
+        if upper(nameByte(input, from + i)) != nameByte(palette, entry + i) return false
+        i += 1
+    }
+    true
+}
+
+fn replacement(input String, at u64, colors String) Option<String> {
+    if nameByte(input, at) != 35 || text.ByteLen(input) - at < 7 return .None
+    if colorByte(nameByte(input, at + 7)) return .None
+    var entry u64 = 0
+    while entry + 14 <= text.ByteLen(colors) {
+        if colorMatch(input, at, colors, entry) {
+            const value = text.Slice(colors, entry + 7, entry + 14) else { return .None }
+            return .Some(value)
+        }
+        entry += 14
+    }
+    .None
+}
+
+fn paint(input String, colors String) String {
+    const mapped = replacement(input, 0, colors)
+    match mapped {
+        Some(color): color
+        None: text.Copy(input)
+    }
+}
+
+extern c fn PaintColor(input String, colors String, &out String) void as iride_tool_paint {
+    out = paint(input, colors)
+}

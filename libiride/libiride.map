@@ -1,0 +1,14 @@
+{
+    global:
+        iride_check;
+        iride_frame;
+        iride_look;
+        iride_motion;
+        iride_pick;
+        iride_prepare;
+        iride_still;
+        iride_tint;
+        iride_variant;
+    local:
+        *;
+};

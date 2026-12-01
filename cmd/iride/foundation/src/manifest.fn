@@ -1,0 +1,461 @@
+package sinty.iride.tool
+
+import std.json
+import std.parse
+import std.text
+
+enum ManifestIssue {
+    Shape
+    Format
+    Canvas
+    Box
+    Empty
+    Color
+    ColorTwice
+    Shade
+    Node
+    Name
+    Depth
+    MotionLimit
+    Track
+    MotionTooLong
+    NoPiece
+    PieceOrder
+    UnusedPiece
+}
+
+fn member(&object json.Object, key String) json.Value {
+    const value = object.Take(key)
+    match value {
+        None: .Null
+        Some(item): item
+    }
+}
+
+fn objectValue($value json.Value) Result<own json.Object, ManifestIssue> {
+    match value {
+        Object(o): .Ok($o)
+        _: .Err(.Shape)
+    }
+}
+
+fn arrayValue($value json.Value) Result<own json.Array, ManifestIssue> {
+    match value {
+        Array(a): .Ok($a)
+        Null: .Ok(json.NewArray())
+        _: .Err(.Shape)
+    }
+}
+
+fn stringValue($value json.Value) Result<Option<String>, ManifestIssue> {
+    match value {
+        Text(s): .Ok(.Some(s))
+        Null: .Ok(.None)
+        _: .Err(.Shape)
+    }
+}
+
+fn numberText($value json.Value) Result<String, ManifestIssue> {
+    match value {
+        Text(s): .Ok(s)
+        Number(s): .Ok(s)
+        _: .Err(.Shape)
+    }
+}
+
+fn numberValue($value json.Value) Result<f64, ManifestIssue> {
+    const token = numberText($value) else problem { return .Err(problem) }
+    const n = parse.F64(token) else { return .Err(.Shape) }
+    .Ok(n)
+}
+
+fn uintValue($value json.Value) Result<u32, ManifestIssue> {
+    const token = numberText($value) else problem { return .Err(problem) }
+    const n = parse.U32(token) else { return integerDecimal(token) }
+    .Ok(n)
+}
+
+fn integerDecimal(token String) Result<u32, ManifestIssue> {
+    const n = parse.F64(token) else { return .Err(.Shape) }
+    if !(n >= 0.0 && n <= 4294967295.0 && round(n) == n) return .Err(.Shape)
+    const value = u32.From(n) else error { return .Err(.Shape) }
+    .Ok(value)
+}
+
+fn numbers($value json.Value, width usize) Result<[4]f64, ManifestIssue> {
+    const opened = arrayValue($value) else problem { return .Err(problem) }
+    numberArray($opened, width)
+}
+
+fn numberArray($opened own json.Array, width usize) Result<[4]f64, ManifestIssue> {
+    var values [4]f64 = [0.0, 0.0, 0.0, 0.0]
+    var array = opened
+    var i usize = 0
+    while i < width {
+        const item = nextValue(&array) else { return .Err(.Shape) }
+        const n = numberValue($item) else problem { return .Err(problem) }
+        values[i] = n
+        i += 1
+    }
+    if array.Len() != 0 return .Err(.Shape)
+    .Ok(values)
+}
+
+fn optionalNumbers($value json.Value, width usize) Result<Option<[4]f64>, ManifestIssue> {
+    match value {
+        Null: .Ok(.None)
+        Array(array): {
+            const v = numberArray($array, width) else problem { return .Err(problem) }
+            .Ok(.Some(v))
+        }
+        _: .Err(.Shape)
+    }
+}
+
+fn present(value Option<String>) bool {
+    match value {
+        Some(_): true
+        None: false
+    }
+}
+
+fn colorByte(b u64) bool {
+    const c = upper(b)
+    digit(c) || (c >= 65 && c <= 70)
+}
+
+fn nameByte(value String, at u64) u64 {
+    const b = text.ByteAt(value, at) else { return 0 }
+    b
+}
+
+fn validColor(value String) bool {
+    if text.ByteLen(value) != 7 || nameByte(value, 0) != 35 return false
+    var i u64 = 1
+    while i < 7 {
+        if !colorByte(nameByte(value, i)) return false
+        i += 1
+    }
+    true
+}
+
+extern c fn LayerName(value String) bool as iride_tool_layer_name {
+    const size = text.ByteLen(value)
+    var at u64 = 0
+    var start u64 = 0
+    while at < size {
+        if nameByte(value, at) == 47 {
+            if !validPart(value, start, at) return false
+            start = at + 1
+        }
+        at += 1
+    }
+    validPart(value, start, at)
+}
+
+fn validPart(value String, start u64, end u64) bool {
+    if start == end return false
+    if end - start != 2 return true
+    nameByte(value, start) != 46 || nameByte(value, start + 1) != 46
+}
+
+fn parsedShade(value String) Result<f64, ManifestIssue> {
+    const n = parse.F64(value) else { return .Err(.Shape) }
+    .Ok(n)
+}
+
+fn shadeValue($value json.Value, fallback f64) Result<f64, ManifestIssue> {
+    match value {
+        Null: .Ok(fallback)
+        Number(n): parsedShade(n)
+        Text(n): parsedShade(n)
+        _: .Err(.Shape)
+    }
+}
+
+fn shadeRange(value f64) bool {
+    value >= -1.0 && value <= 1.0
+}
+
+fn colorKey(value String) String {
+    var key = text.NewBuilder()
+    var i u64 = 0
+    while i < 7 {
+        discard key.WriteCodePoint(upper(nameByte(value, i)))
+        i += 1
+    }
+    const result = key.Finish() else { return "" }
+    result
+}
+
+fn validateSwap(&row json.Object, accent bool) Result<String, ManifestIssue> {
+    const from = stringValue(member(&row, "from")) else problem { return .Err(problem) }
+    const color = requiredText($from) else { return .Err(.Shape) }
+    if !validColor(color) return .Err(.Color)
+    if accent {
+        const shade = shadeValue(member(&row, "shade"), 0.0) else p { return .Err(p) }
+        const dark = shadeValue(member(&row, "dark"), shade) else p { return .Err(p) }
+        if !shadeRange(shade) || !shadeRange(dark) return .Err(.Shade)
+    } else {
+        const to = stringValue(member(&row, "to")) else p { return .Err(p) }
+        const value = requiredText($to) else { return .Err(.Shape) }
+        if !validColor(value) return .Err(.Color)
+    }
+    .Ok(colorKey(color))
+}
+
+fn palette($entries own json.Array, accent bool) Result<void, ManifestIssue> {
+    var list = entries
+    var seen = json.NewObject()
+    while list.Len() != 0 {
+        const value = nextValue(&list) else { return .Err(.Shape) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const key = validateSwap(&row, accent) else p { return .Err(p) }
+        seen.Set($key, .Null) else { return .Err(.ColorTwice) }
+    }
+    .Ok
+}
+
+fn fileValue(name Option<String>) Result<void, ManifestIssue> {
+    match name {
+        None: .Ok
+        Some(value): {
+            if !LayerName(value) return .Err(.Name)
+            .Ok
+        }
+    }
+}
+
+fn retouches($values own json.Array) Result<void, ManifestIssue> {
+    var list = values
+    var last u32 = 0
+    while list.Len() != 0 {
+        const value = nextValue(&list) else { return .Err(.Shape) }
+        const opened = objectValue($value) else p { return .Err(p) }
+        var row = opened
+        const size = uintValue(member(&row, "up_to")) else p { return .Err(p) }
+        if size <= last || size >= 32 return .Err(.Node)
+        const layer = stringValue(member(&row, "layer")) else p { return .Err(p) }
+        fileValue(layer) else p { return .Err(p) }
+        last = size
+    }
+    .Ok
+}
+
+fn shadow($value json.Value) Result<bool, ManifestIssue> {
+    match value {
+        Null: .Ok(false)
+        Object(opened): {
+            var row = opened
+            const ink = stringValue(member(&row, "color")) else p { return .Err(p) }
+            const color = requiredText($ink) else { return .Err(.Shape) }
+            if !validColor(color) return .Err(.Color)
+            const blur = numberValue(member(&row, "blur")) else p { return .Err(p) }
+            const opacity = numberValue(member(&row, "opacity")) else p { return .Err(p) }
+            if blur < 0.0 || opacity < 0.0 || opacity > 1.0 return .Err(.Node)
+            .Ok(true)
+        }
+        _: .Err(.Shape)
+    }
+}
+
+fn hasValue(value json.Value) bool {
+    match value {
+        Null: false
+        _: true
+    }
+}
+
+fn nodeKinds(group bool, layer bool, rim bool) u32 {
+    var count u32 = 0
+    if group {
+        count += 1
+    }
+    if layer {
+        count += 1
+    }
+    if rim {
+        count += 1
+    }
+    count
+}
+
+fn validateLight($value json.Value, rim bool) Result<void, ManifestIssue> {
+    const light = optionalNumbers($value, 4) else p { return .Err(p) }
+    match light {
+        Some(box): {
+            if !rim || !(box[0] < box[2] && box[1] < box[3]) return .Err(.Node)
+            .Ok
+        }
+        None: .Ok
+    }
+}
+
+fn checkLayer(
+    &row json.Object,
+    layer Option<String>,
+    hasLayer bool,
+    hasRim bool
+) Result<void, ManifestIssue> {
+    const edits = arrayValue(member(&row, "retouch")) else p { return .Err(p) }
+    if edits.Len() != 0 && !hasLayer return .Err(.Node)
+    validateLight(member(&row, "light"), hasRim) else p { return .Err(p) }
+    fileValue(layer) else p { return .Err(p) }
+    retouches($edits)
+}
+
+fn node($value json.Value, depth u32, parent PieceRun, &leaves Pieces) Result<void, ManifestIssue> {
+    const opened = objectValue($value) else p { return .Err(p) }
+    var row = opened
+    const children = member(&row, "stack")
+    const group = hasValue(children)
+    const layer = stringValue(member(&row, "layer")) else p { return .Err(p) }
+    const rim = stringValue(member(&row, "rim")) else p { return .Err(p) }
+    const hasLayer = present(layer)
+    const hasRim = present(rim)
+    if nodeKinds(group, hasLayer, hasRim) != 1 return .Err(.Node)
+    const shade = member(&row, "shadow")
+    const clip = hasValue(member(&row, "clip"))
+    if (hasValue(shade) || clip) && !group return .Err(.Node)
+    checkLayer(&row, layer, hasLayer, hasRim) else p { return .Err(p) }
+    const shadowed = shadow($shade) else p { return .Err(p) }
+    discard shadowed
+    const declared = stringValue(member(&row, "piece")) else p { return .Err(p) }
+    const name = pieceName(declared, parent)
+    if group {
+        const nested = arrayValue($children) else p { return .Err(p) }
+        return stack($nested, depth + 1, name, &leaves)
+    }
+    rememberPiece(&leaves, name)
+    .Ok
+}
+
+fn stack(
+    $nodes own json.Array,
+    depth u32,
+    parent PieceRun,
+    &leaves Pieces
+) Result<void, ManifestIssue> {
+    if depth == 32 return .Err(.Depth)
+    var list = nodes
+    while list.Len() != 0 {
+        const value = nextValue(&list) else { return .Err(.Shape) }
+        node($value, depth, parent, &leaves) else p { return .Err(p) }
+    }
+    .Ok
+}
+
+fn geometry(&m json.Object) Result<void, ManifestIssue> {
+    const version = uintValue(member(&m, "format")) else p { return .Err(p) }
+    if version != 1 return .Err(.Format)
+    const canvas = numbers(member(&m, "canvas"), 2) else p { return .Err(p) }
+    if !(canvas[0] > 0.0 && canvas[0] == canvas[1]) return .Err(.Canvas)
+    const box = numbers(member(&m, "box"), 4) else p { return .Err(p) }
+    if !(box[0] >= 0.0 && box[0] < box[2] && box[2] <= canvas[0]) return .Err(.Box)
+    if !(box[1] >= 0.0 && box[1] < box[3] && box[3] <= canvas[1]) return .Err(.Box)
+    .Ok
+}
+
+fn validateManifest(data String) Result<void, ManifestIssue> {
+    const jsonValue = json.Parse(data) else issue {
+        return match issue.Kind {
+            DepthLimit: .Err(.Depth)
+            _: .Err(.Shape)
+        }
+    }
+    const opened = objectValue($jsonValue) else p { return .Err(p) }
+    var manifest = opened
+    geometry(&manifest) else p { return .Err(p) }
+    const nodes = arrayValue(member(&manifest, "stack")) else p { return .Err(p) }
+    if nodes.Len() == 0 return .Err(.Empty)
+    const dark = arrayValue(member(&manifest, "dark")) else p { return .Err(p) }
+    palette($dark, false) else p { return .Err(p) }
+    const accent = arrayValue(member(&manifest, "accent")) else p { return .Err(p) }
+    palette($accent, true) else p { return .Err(p) }
+    var leaves = newPieces()
+    stack($nodes, 0, PieceRun {}, &leaves) else p { return .Err(p) }
+    const parts = checkParts(member(&manifest, "motion")) else p { return .Err(p) }
+    matchPieces(leaves, parts)
+}
+
+fn manifestStatus(issue ManifestIssue) i32 {
+    match issue {
+        Shape: -1
+        Format: -2
+        Canvas: -3
+        Box: -4
+        Empty: -5
+        Color: -6
+        ColorTwice: -7
+        Shade: -8
+        Node: -9
+        Name: -10
+        Depth: -11
+        MotionLimit: -12
+        Track: -13
+        MotionTooLong: -14
+        NoPiece: -15
+        PieceOrder: -16
+        UnusedPiece: -17
+    }
+}
+
+extern c fn ManifestCheck(data String) i32 as iride_tool_manifest_check {
+    validateManifest(data) else p { return manifestStatus(p) }
+    0
+}
+
+fn nextValue(&array json.Array) Result<json.Value, ManifestIssue> {
+    const next = array.PopFront()
+    match next {
+        None: .Err(.Shape)
+        Some(item): .Ok(item)
+    }
+}
+
+fn requiredText($value Option<String>) Result<String, ManifestIssue> {
+    match value {
+        None: .Err(.Shape)
+        Some(item): .Ok(item)
+    }
+}
+
+extern c fn round(value f64) f64 as round
+
+struct ViewBox {
+    X f64 = 0.0
+    Y f64 = 0.0
+    Width f64
+    Height f64
+}
+
+struct Axis {
+    Start f64
+    Span f64
+}
+
+fn fitAxis(first f64, last f64, canvas f64, size f64) Axis {
+    const a = round(first * size / canvas)
+    const b = round(last * size / canvas)
+    if b <= a return Axis { Start = 0.0 Span = canvas }
+    const unit = (last - first) / (b - a)
+    Axis { Start = first - a * unit Span = size * unit }
+}
+
+extern c fn FitView(
+    width f64,
+    height f64,
+    &bounds RimBounds,
+    side u16,
+    &out ViewBox
+) void as iride_tool_fit_view {
+    if side < 32 {
+        out = ViewBox { Width = width Height = height }
+        return
+    }
+    const size = f64.From(side)
+    const x = fitAxis(bounds.Left, bounds.Right, width, size)
+    const y = fitAxis(bounds.Top, bounds.Bottom, height, size)
+    out = ViewBox { X = x.Start Y = y.Start Width = x.Span Height = y.Span }
+}

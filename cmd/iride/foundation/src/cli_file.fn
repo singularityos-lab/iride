@@ -1,0 +1,79 @@
+package sinty.iride.tool
+
+import std.bytes
+import std.fs
+import std.text
+
+extern c fn openOutput(path *const u8, mode *const u8) *void as fopen
+extern c fn writeOutput(data *const void, size usize, n usize, file *void) usize as fwrite
+extern c fn closeOutput(file *void) i32 as fclose
+extern c fn outputErrno() i32 as iride_tool_errno
+extern c fn resolvePath(path *const u8, allocated *u8) *u8 as realpath
+extern c fn releasePath(path *void) void as free
+
+fn textBuffer(value String) Result<own PackingBuffer, String> {
+    const n = text.ByteLen(value)
+    const size = nativeSize(n + 1) else { return .Err("TooLarge") }
+    const buffer = packingBuffer(size) else { return .Err("OutOfMemory") }
+    const content = bytes.FromText(value)
+    content.CopyToRaw(buffer.Data, n) else { return .Err("OutOfMemory") }
+    // SAFETY: size covers n payload bytes and one terminator.
+    unsafe { *(buffer.Data + (size - 1)) = 0 }
+    .Ok($buffer)
+}
+
+fn fileError(error fs.HostError) String {
+    match error {
+        NotFound: "FileNotFound"
+        Permission: "AccessDenied"
+        IsDirectory: "IsDir"
+        NotDirectory: "NotDir"
+        TooLarge: "FileTooBig"
+        InvalidUtf8: "SyntaxError"
+        _: "InputOutput"
+    }
+}
+
+fn outputError() String {
+    const code = outputErrno()
+    if code == 2 return "FileNotFound"
+    if code == 13 return "AccessDenied"
+    if code == 20 return "NotDir"
+    if code == 21 return "IsDir"
+    if code == 28 return "NoSpaceLeft"
+    if code == 30 return "ReadOnlyFileSystem"
+    "InputOutput"
+}
+
+fn saveFile(path String, data *const u8, count usize) Result<void, String> {
+    const name = textBuffer(path) else p { return .Err(p) }
+    // SAFETY: name is NUL-terminated and data spans count readable bytes.
+    unsafe {
+        const file = openOutput(name.Data, cString("wb"))
+        if isNull(file) return .Err(outputError())
+        const written = writeOutput(data, 1, count, file)
+        if written != count {
+            const problem = outputError()
+            discard closeOutput(file)
+            return .Err(problem)
+        }
+        if closeOutput(file) != 0 return .Err(outputError())
+    }
+    .Ok
+}
+
+fn readCompiled(path String) Result<own bytes.Bytes, String> {
+    const name = textBuffer(path) else p { return .Err(p) }
+    // SAFETY: name is NUL-terminated. realpath returns an owned NUL-terminated path.
+    unsafe {
+        const resolved = resolvePath(name.Data, null<*u8>())
+        if isNull(resolved) return .Err(outputError())
+        const n = renderErrorLength(resolved)
+        const content = bytes.CopyFromRaw(resolved, u64.From(n))
+        releasePath(resolved)
+        const raw = content else { return .Err("OutOfMemory") }
+        const file = raw.Text() else { return .Err("InvalidUtf8") }
+        const read = fs.ReadBytesSync(file, 67108864) else p { return .Err(fileError(p)) }
+        return .Ok($read)
+    }
+}

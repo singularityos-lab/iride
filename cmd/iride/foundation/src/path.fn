@@ -1,0 +1,191 @@
+package sinty.iride.tool
+
+import std.format
+import std.parse
+import std.text
+
+enum PathError {
+    BadPath
+}
+
+struct PathScan {
+    Source String
+    Count u64
+    At u64 = 0
+}
+
+struct PathCommand {
+    Code u64
+    Width usize
+    First bool
+    Dx f64
+    Dy f64
+}
+
+fn peek(&p PathScan) u64 {
+    const b = text.ByteAt(p.Source, p.At) else { return 0 }
+    b
+}
+
+fn separator(b u64) bool {
+    b == 32 || b == 9 || b == 13 || b == 10 || b == 44
+}
+
+fn skip(&p PathScan) void {
+    while p.At < p.Count && separator(peek(&p)) {
+        p.At += 1
+    }
+}
+
+fn digit(b u64) bool {
+    b >= 48 && b <= 57
+}
+
+fn digits(&p PathScan) void {
+    while p.At < p.Count && digit(peek(&p)) {
+        p.At += 1
+    }
+}
+
+fn sign(&p PathScan) void {
+    const b = peek(&p)
+    if b == 43 || b == 45 {
+        p.At += 1
+    }
+}
+
+fn pathNumber(&p PathScan) Result<f64, PathError> {
+    skip(&p)
+    const start = p.At
+    sign(&p)
+    digits(&p)
+    if peek(&p) == 46 {
+        p.At += 1
+        digits(&p)
+    }
+    const exponent = peek(&p)
+    if exponent == 101 || exponent == 69 {
+        p.At += 1
+        sign(&p)
+        digits(&p)
+    }
+    const token = text.Slice(p.Source, start, p.At) else { return .Err(.BadPath) }
+    const value = parse.F64(token) else { return .Err(.BadPath) }
+    .Ok(value)
+}
+
+fn pathFlag(&p PathScan) Result<f64, PathError> {
+    skip(&p)
+    const b = peek(&p)
+    if b != 48 && b != 49 return .Err(.BadPath)
+    p.At += 1
+    if b == 49 return .Ok(1.0)
+    .Ok(0.0)
+}
+
+fn upper(b u64) u64 {
+    if b >= 97 && b <= 122 return b - 32
+    b
+}
+
+fn alpha(b u64) bool {
+    const c = upper(b)
+    c >= 65 && c <= 90
+}
+
+fn arity(c u64) Result<usize, PathError> {
+    if c == 90 return .Ok(0)
+    if c == 72 || c == 86 return .Ok(1)
+    if c == 77 || c == 76 || c == 84 return .Ok(2)
+    if c == 83 || c == 81 return .Ok(4)
+    if c == 67 return .Ok(6)
+    if c == 65 return .Ok(7)
+    .Err(.BadPath)
+}
+
+fn pathArg(&p PathScan, code u64, index usize) Result<f64, PathError> {
+    if upper(code) == 65 && (index == 3 || index == 4) return pathFlag(&p)
+    pathNumber(&p)
+}
+
+fn translate(&g PathCommand, index usize, value f64) f64 {
+    const c = upper(g.Code)
+    if c != g.Code && !g.First return value
+    if c == 65 {
+        if index < 5 return value
+        if index == 5 return value + g.Dx
+        return value + g.Dy
+    }
+    if c == 72 return value + g.Dx
+    if c == 86 return value + g.Dy
+    if index % 2 == 0 return value + g.Dx
+    value + g.Dy
+}
+
+fn pathGroup(
+    &p PathScan,
+    &out text.Builder,
+    &g PathCommand
+) Result<bool, PathError> {
+    var values [7]f64 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var i usize = 0
+    while i < g.Width {
+        const value = pathArg(&p, g.Code, i) else { return .Err(.BadPath) }
+        values[i] = translate(&g, i, value)
+        i += 1
+    }
+    var ch = g.Code
+    if g.First {
+        ch = 77
+    }
+    discard out.WriteCodePoint(ch)
+    i = 0
+    while i < g.Width {
+        discard out.Write(format.F64(values[i]))
+        discard out.Write(" ")
+        i += 1
+    }
+    g.First = false
+    if g.Code == 77 {
+        g.Code = 76
+    }
+    if g.Code == 109 {
+        g.Code = 108
+    }
+    skip(&p)
+    .Ok(p.At < p.Count && !alpha(peek(&p)))
+}
+
+fn shiftPath(data String, dx f64, dy f64) Result<String, PathError> {
+    var p = PathScan { Source = text.Copy(data) Count = text.ByteLen(data) }
+    var out = text.NewBuilder()
+    var g = PathCommand { Code = 0 Width = 0 First = true Dx = dx Dy = dy }
+    skip(&p)
+    while p.At < p.Count {
+        g.Code = peek(&p)
+        p.At += 1
+        const c = upper(g.Code)
+        if g.First && c != 77 return .Err(.BadPath)
+        const width = arity(c) else { return .Err(.BadPath) }
+        g.Width = width
+        if width == 0 {
+            discard out.WriteCodePoint(g.Code)
+            skip(&p)
+            continue
+        }
+        var again = true
+        while again {
+            const more = pathGroup(&p, &out, &g) else { return .Err(.BadPath) }
+            again = more
+        }
+    }
+    if g.First return .Err(.BadPath)
+    const moved = out.Finish() else { return .Err(.BadPath) }
+    .Ok(moved)
+}
+
+extern c fn PathShift(data String, dx f64, dy f64, &out String) i32 as iride_tool_shift_path {
+    const moved = shiftPath(data, dx, dy) else { return -22 }
+    out = moved
+    0
+}

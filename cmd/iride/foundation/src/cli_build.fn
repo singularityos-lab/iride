@@ -1,0 +1,189 @@
+package sinty.iride.tool
+
+extern c fn samplesFor(side u16) u16 as iride_core_samples
+extern c fn detachPng(owner *void, size *void) *u8 as g_byte_array_steal
+
+fn buildSizes() [36]u16 {
+    [16, 18, 20, 22, 24, 28, 30, 32, 36, 40, 42, 44, 48, 56, 60, 63, 64, 72,
+        80, 84, 88, 96, 112, 120, 126, 128, 144, 160, 168, 192, 224, 256, 288, 336, 384, 512]
+}
+
+fn rasterError(status i32) String {
+    if status == -1 return "Gtk"
+    if status == -3 return "NothingDrawn"
+    if status == -4 return "Svg"
+    if status == -5 return "EmptyPiece"
+    if status == -6 return "OutOfMemory"
+    "Cairo"
+}
+
+fn packError(problem PackIssue) String {
+    match problem {
+        Size: "TooLarge"
+        Allocation: "OutOfMemory"
+        MotionLimit: "MotionLimit"
+        MotionTooBig: "MotionTooBig"
+        MotionTooLong: "MotionTooLong"
+        Corrupt: "Corrupt"
+    }
+}
+
+fn ownedPacked(value PackedFile) own PackingBuffer {
+    own PackingBuffer { Data = value.Data Length = value.Count }
+}
+
+fn rawPayload(&file PackingBuffer) Result<Payload, String> {
+    const n = u32.From(file.Length) else { return .Err("TooLarge") }
+    .Ok(Payload { Data = file.Data Count = n })
+}
+
+fn renderStill(&src IconSource, colors String, side u16) Result<CanvasImage, String> {
+    const svg = sourceSvg(&src, colors, side, false, 0) else p { return .Err(p) }
+    // SAFETY: svg is readable until scope exit; the PNG owns independent bytes.
+    unsafe {
+        var png = PngResult { Data = null<*const u8>() Count = 0 Owner = null<*void>() }
+        const status = RenderPng(svg.Data, svg.Length - 1, side, samplesFor(side), &png)
+        if status != 0 return .Err(rasterError(status))
+        const data = detachPng(png.Owner, null<*void>())
+        DropPng(png.Owner)
+        return .Ok(CanvasImage { Side = side Png = Payload { Data = data Count = png.Count } })
+    }
+}
+
+struct CanvasBatch {
+    Rows *void
+    Count u32 = 0
+
+    fn drop(&self) void {
+        // SAFETY: each initialized row owns exactly one GLib PNG allocation.
+        unsafe {
+            const rows = canvasTable(self.Rows)
+            var i usize = 0
+            while i < usize.From(self.Count) {
+                const row = *(rows + i)
+                freeCrop(row.Png.Data)
+                i += 1
+            }
+            freeCrop(rows)
+        }
+    }
+}
+
+fn canvasBatch() Result<own CanvasBatch, String> {
+    // SAFETY: the empty row is used only to establish the C ABI stride.
+    unsafe {
+        const sample = CanvasImage { Side = 0 Png = Payload { Data = null<*u8>() Count = 0 } }
+        const rows = canvasRows(36, rowWidth([sample, sample]))
+        if isNull(rows) return .Err("OutOfMemory")
+        return .Ok(own CanvasBatch { Rows = rows })
+    }
+}
+
+fn fillStills(&out CanvasBatch, &src IconSource, colors String) Result<void, String> {
+    const sizes = buildSizes()
+    for side in sizes {
+        const row = renderStill(&src, colors, side) else p { return .Err(p) }
+        // SAFETY: there are 36 sizes and out was allocated for all of them.
+        unsafe {
+            const rows = canvasTable(out.Rows)
+            *(rows + usize.From(out.Count)) = row
+        }
+        out.Count += 1
+    }
+    .Ok
+}
+
+struct LookBatch {
+    Rows *void
+    Count u8 = 0
+
+    fn drop(&self) void {
+        // SAFETY: each initialized row owns exactly one packed file.
+        unsafe {
+            const rows = lookTable(self.Rows)
+            var i usize = 0
+            while i < usize.From(self.Count) {
+                const row = *(rows + i)
+                freeCrop(row.File.Data)
+                i += 1
+            }
+            freeCrop(rows)
+        }
+    }
+}
+
+fn lookBatch() Result<own LookBatch, String> {
+    // SAFETY: the empty row is used only to establish the C ABI stride.
+    unsafe {
+        const sample = LookImage {
+            Scheme = 0 Accent = 0 File = Payload { Data = null<*u8>() Count = 0 }
+        }
+        const rows = lookRows(5, rowWidth([sample, sample]))
+        if isNull(rows) return .Err("OutOfMemory")
+        return .Ok(own LookBatch { Rows = rows })
+    }
+}
+
+fn fillLooksFor(&out LookBatch, &source IconSource) Result<void, String> {
+    var i u8 = 1
+    while i < 6 {
+        if (source.Info.Looks & (1 << u32.From(i))) != 0 {
+            const scheme = i / 3
+            const accent = i % 3
+            const compiled = compileLook(&source, scheme, accent) else p { return .Err(p) }
+            var owner = compiled
+            const blob = rawPayload(&owner) else p { return .Err(p) }
+            // SAFETY: the look table has at most five entries, and takes ownership of blob.
+            unsafe {
+                const rows = lookTable(out.Rows)
+                *(rows + usize.From(out.Count)) = LookImage {
+                    Scheme = scheme Accent = accent File = blob
+                }
+            }
+            discard owner.take()
+            out.Count += 1
+        }
+        i += 1
+    }
+    .Ok
+}
+
+fn compileLook(&source IconSource, scheme u8, accent u8) Result<own PackingBuffer, String> {
+    const colors = buildPalette(source.Data, u32.From(scheme), u32.From(accent)) else {
+        return .Err("BadColor")
+    }
+    const made = canvasBatch() else p { return .Err(p) }
+    var stills = made
+    fillStills(&stills, &source, colors) else p { return .Err(p) }
+    const clip = compileMotion(&source, colors) else p { return .Err(p) }
+    var moves = clip
+    const blob = rawPayload(&moves) else p { return .Err(p) }
+    // SAFETY: stills and moves own every payload until packCanvas finishes copying.
+    unsafe {
+        var video = blob
+        const rows = canvasTable(stills.Rows)
+        const packed = packCanvas(rows, stills.Count, blob.Count != 0, &video) else p {
+            return .Err(packError(p))
+        }
+        return .Ok(ownedPacked(packed))
+    }
+}
+
+fn compileSource(directory String) Result<own PackingBuffer, String> {
+    const opened = openSource(directory) else p { return .Err(p) }
+    var source = opened
+    const base = compileLook(&source, 0, 0) else p { return .Err(p) }
+    if source.Info.Looks == 0 return .Ok($base)
+    const batch = lookBatch() else p { return .Err(p) }
+    var looks = batch
+    fillLooksFor(&looks, &source) else p { return .Err(p) }
+    var primary = base
+    const payload = rawPayload(&primary) else p { return .Err(p) }
+    var blob = payload
+    // SAFETY: every look and the base remain owned until packLooks completes.
+    unsafe {
+        const rows = lookTable(looks.Rows)
+        const packed = packLooks(&blob, rows, looks.Count) else p { return .Err(packError(p)) }
+        return .Ok(ownedPacked(packed))
+    }
+}

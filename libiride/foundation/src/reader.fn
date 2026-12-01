@@ -1,0 +1,474 @@
+package sinty.iride
+
+struct VariantIndex {
+    Offset usize = 0
+    Count usize = 0
+}
+
+struct ClipSource {
+    Offset usize = 0
+    Length usize = 0
+    Layout MotionLayout = MotionLayout {}
+}
+
+fn emptyImage() ImageRow {
+    ImageRow { Side = 0 Data = Blob { Offset = 0 Length = 0 Crc = 0 } }
+}
+
+fn openClip(data *const u8, size usize, &clip ClipSource) i32 {
+    var blob = Blob { Offset = 0 Length = 0 Crc = 0 }
+    // SAFETY: the C caller supplies size readable bytes; ReadMovement bounds the clip.
+    unsafe {
+        const kind = ReadMovement(data, size, &blob)
+        if kind < 0 return -22
+        if kind == 0 return -61
+        if !readMotionLayout(data + blob.Offset, blob.Length, &clip.Layout) return -22
+    }
+    clip.Offset = blob.Offset
+    clip.Length = blob.Length
+    0
+}
+
+fn verifyClip(data *const u8, size usize, &clip ClipSource) bool {
+    var row = MotionImage {}
+    var still = emptyImage()
+    var i usize = 0
+    // SAFETY: openClip validated the embedded motion span.
+    unsafe {
+        const part = data + clip.Offset
+        if !VerifyMotion(part, clip.Length) return false
+        while i < clip.Layout.Levels {
+            if !readMotionImage(part, clip.Length, &clip.Layout, i, 0, &row) return false
+            if PickImage(data, size, row.Side, &still) != 0 || still.Side != row.Side return false
+            i += 1
+        }
+    }
+    true
+}
+
+fn verifyImageStatus(data *const u8, size usize, &at usize) i32 {
+    // SAFETY: the input is a span of size readable bytes.
+    unsafe {
+        const status = ScanImages(data, size, true, &at)
+        if status != 0 return status
+    }
+    var clip = ClipSource {}
+    const rc = openClip(data, size, &clip)
+    if rc == -61 return 0
+    if rc != 0 || !verifyClip(data, size, &clip) return -3
+    0
+}
+
+fn variantIndex(data *const u8, size usize, &index VariantIndex) i32 {
+    // SAFETY: ScanImages and OpenVariants access only the supplied byte span.
+    unsafe {
+        if ScanImages(data, size, false, &index.Offset) != 0 return -22
+        const n = OpenVariants(data, size, index.Offset)
+        if n < 0 return -22
+        const count = usize.From(n) else error { return -22 }
+        index.Count = count
+    }
+    0
+}
+
+fn verifyVariantStatus(data *const u8, size usize, &index VariantIndex) i32 {
+    var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+    var i usize = 0
+    while i < index.Count {
+        if !readVariant(data, size, index.Offset, index.Count, i, &row) return -3
+        // SAFETY: readVariant bounded this embedded image container.
+        unsafe {
+            var end usize = 0
+            const status = verifyImageStatus(data + row.Offset, row.Length, &end)
+            if status != 0 return status
+        }
+        i += 1
+    }
+    0
+}
+
+fn verifyFile(data *const u8, size usize) i32 {
+    var index = VariantIndex {}
+    const status = verifyImageStatus(data, size, &index.Offset)
+    if status != 0 return status
+    // SAFETY: verifyImageStatus bounded the offset, and OpenVariants bounds the table.
+    unsafe {
+        const n = OpenVariants(data, size, index.Offset)
+        if n < 0 return -3
+        if n == 0 return 0
+        const count = usize.From(n) else { return -3 }
+        index.Count = count
+        if !VerifyVariants(data, size, index.Offset, index.Count) return -3
+    }
+    verifyVariantStatus(data, size, &index)
+}
+
+extern c fn VerifyFile(data *const u8, size usize) i32 as iride_core_verify_file {
+    verifyFile(data, size)
+}
+
+extern c fn Check(data *const u8, size usize) i32 as iride_check {
+    if verifyFile(data, size) != 0 return -22
+    0
+}
+
+extern c fn Pick(
+    data *const u8,
+    size usize,
+    pixels u32,
+    png **const u8,
+    &length usize,
+    &side u32
+) i32 as iride_pick {
+    var row = emptyImage()
+    // SAFETY: the caller supplies the input span and writable png; PickImage bounds the PNG.
+    unsafe {
+        const result = PickImage(data, size, pixels, &row)
+        if result == -4 return -34
+        if result != 0 return -22
+        *png = data + row.Data.Offset
+    }
+    length = row.Data.Length
+    side = row.Side
+    0
+}
+
+fn findVariant(
+    data *const u8,
+    size usize,
+    &index VariantIndex,
+    scheme u32,
+    accent u32,
+    &row VariantRow
+) i32 {
+    var i usize = 0
+    while i < index.Count {
+        if !readVariant(data, size, index.Offset, index.Count, i, &row) return -22
+        if u32.From(row.Scheme) == scheme && u32.From(row.Accent) == accent return 0
+        i += 1
+    }
+    -61
+}
+
+extern c fn Variant(
+    data *const u8,
+    size usize,
+    scheme u32,
+    accent u32,
+    out **const u8,
+    &length usize
+) i32 as iride_variant {
+    if scheme > 1 || accent > 2 return -22
+    var index = VariantIndex {}
+    if variantIndex(data, size, &index) != 0 return -22
+    var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+    const result = findVariant(data, size, &index, scheme, accent, &row)
+    if result != 0 return result
+    // SAFETY: findVariant returned a bounded span of data.
+    unsafe {
+        *out = data + row.Offset
+    }
+    length = row.Length
+    0
+}
+
+fn clipLevel(data *const u8, &clip ClipSource, pixels u32, &level usize) i32 {
+    // SAFETY: openClip bounded the motion span.
+    unsafe {
+        const result = FindMotionLevel(data + clip.Offset, clip.Length, pixels, &level)
+        if result == -2 || result == -3 return -34
+        if result != 0 return -22
+    }
+    0
+}
+
+extern c fn Motion(
+    data *const u8,
+    size usize,
+    pixels u32,
+    &duration u32,
+    &side u32,
+    &work usize
+) i32 as iride_motion {
+    var clip = ClipSource {}
+    const result = openClip(data, size, &clip)
+    if result != 0 return result
+    var level usize = 0
+    const picked = clipLevel(data, &clip, pixels, &level)
+    if picked != 0 return picked
+    var row = MotionImage {}
+    // SAFETY: openClip bounded the motion span.
+    unsafe {
+        const part = data + clip.Offset
+        if !MotionRoom(part, clip.Length, level, &work) return -22
+        if !readMotionImage(part, clip.Length, &clip.Layout, level, 0, &row) return -22
+    }
+    duration = clip.Layout.Duration
+    side = row.Side
+    0
+}
+
+extern c fn TintPixels(
+    black *const u8,
+    white *const u8,
+    size usize,
+    rgb u32,
+    out *u8,
+    room usize
+) i32 as iride_tint {
+    // SAFETY: the caller supplies two readable spans and a writable output span.
+    unsafe {
+        const rc = Tint(black, white, size, size, rgb, out, room)
+        if rc == -2 return -28
+        if rc != 0 return -22
+    }
+    0
+}
+
+struct LookSelection {
+    BlackAt usize = 0
+    BlackLen usize = 0
+    WhiteAt usize = 0
+    WhiteLen usize = 0
+}
+
+fn lookPair(
+    data *const u8,
+    size usize,
+    &index VariantIndex,
+    scheme u32,
+    &selection LookSelection
+) i32 {
+    var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+    const black = findVariant(data, size, &index, scheme, 1, &row)
+    if black != 0 return black
+    selection.BlackAt = row.Offset
+    selection.BlackLen = row.Length
+    if findVariant(data, size, &index, scheme, 2, &row) != 0 return -22
+    selection.WhiteAt = row.Offset
+    selection.WhiteLen = row.Length
+    0
+}
+
+extern c fn LookSpan(
+    data *const u8,
+    size usize,
+    scheme u32,
+    accented bool,
+    &selection LookSelection
+) i32 as iride_core_look {
+    if scheme > 1 return -22
+    selection = LookSelection { BlackLen = size }
+    var index = VariantIndex {}
+    if variantIndex(data, size, &index) != 0 return -22
+    if index.Count == 0 return 0
+    if accented {
+        const pair = lookPair(data, size, &index, scheme, &selection)
+        if pair != -61 return pair
+    }
+    if scheme == 0 return 0
+    var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+    const dark = findVariant(data, size, &index, 1, 0, &row)
+    if dark == 0 {
+        selection.BlackAt = row.Offset
+        selection.BlackLen = row.Length
+        return 0
+    }
+    if dark != -61 return dark
+    if accented {
+        const light = lookPair(data, size, &index, 0, &selection)
+        if light != -61 return light
+    }
+    0
+}
+
+struct DecodeScratch {
+    History *u8
+    Codes *u8
+}
+
+fn decodeImage(
+    data *const u8,
+    &row ImageRow,
+    out *u8,
+    room usize,
+    &scratch DecodeScratch
+) bool {
+    const side = u16.From(row.Side) else error { return false }
+    // SAFETY: PickImage returned a bounded PNG span.
+    unsafe {
+        return DecodePng(
+            data + row.Data.Offset, row.Data.Length, side, out, room, scratch.History, scratch.Codes
+        )
+    }
+}
+
+fn stillImage(
+    data *const u8,
+    pixels u32,
+    &selection LookSelection,
+    out *u8,
+    room usize,
+    &side u32,
+    accent u32,
+    &scratch DecodeScratch
+) i32 {
+    var row = emptyImage()
+    var bytes usize = 0
+    // SAFETY: look validated the container span, and pixel space is checked before decoding.
+    unsafe {
+        const black = data + selection.BlackAt
+        const picked = PickImage(black, selection.BlackLen, pixels, &row)
+        if picked == -4 return -34
+        if picked != 0 return -22
+        const width = usize.From(row.Side) * 4
+        if width != 0 && room / width < usize.From(row.Side) return -28
+        bytes = width * usize.From(row.Side)
+        if !decodeImage(black, &row, out, bytes, &scratch) return -22
+    }
+    const chosen = row.Side
+    if selection.WhiteLen != 0 {
+        const rc = stillAccent(data, pixels, chosen, &selection, out, bytes, room, accent, &scratch)
+        if rc != 0 return rc
+    }
+    side = chosen
+    0
+}
+
+fn stillAccent(
+    data *const u8,
+    pixels u32,
+    side u32,
+    &selection LookSelection,
+    out *u8,
+    bytes usize,
+    room usize,
+    accent u32,
+    &scratch DecodeScratch
+) i32 {
+    var row = emptyImage()
+    // SAFETY: look validated the white span; room was checked for the black image.
+    unsafe {
+        const white = data + selection.WhiteAt
+        const picked = PickImage(white, selection.WhiteLen, pixels, &row)
+        if picked == -4 return -34
+        if picked != 0 || side != row.Side return -22
+        if room - bytes < bytes return -28
+        if !decodeImage(white, &row, out + bytes, bytes, &scratch) return -22
+        if Tint(out, out + bytes, bytes, bytes, accent & 16777215, out, bytes) != 0 return -22
+    }
+    0
+}
+
+extern c fn StillImage(
+    data *const u8,
+    size usize,
+    pixels u32,
+    scheme u32,
+    accent u32,
+    out *u8,
+    room usize,
+    &side u32,
+    history *u8,
+    codes *u8
+) i32 as iride_core_still {
+    var selection = LookSelection {}
+    // SAFETY: the caller supplies size readable bytes.
+    unsafe {
+        const rc = LookSpan(data, size, scheme, accent != 4294967295, &selection)
+        if rc != 0 return rc
+    }
+    var scratch = DecodeScratch { History = history Codes = codes }
+    stillImage(data, pixels, &selection, out, room, &side, accent, &scratch)
+}
+
+fn decodePiece(
+    part *const u8,
+    &row MotionImage,
+    work *u8,
+    at usize,
+    bytes usize,
+    codes *u8
+) bool {
+    if bytes == 0 return true
+    // SAFETY: readMotionImage bounded the compressed span and bytes fits work.
+    unsafe {
+        return Inflate(part + row.Offset, row.Length, work + at, bytes, codes)
+    }
+}
+
+fn preparePieces(
+    part *const u8,
+    size usize,
+    &motion MotionLayout,
+    level usize,
+    work *u8,
+    room usize,
+    codes *u8,
+    &end usize
+) bool {
+    var i usize = 0
+    var at usize = 0
+    var row = MotionImage {}
+    while i < motion.Pieces {
+        if !readMotionImage(part, size, &motion, level, i, &row) return false
+        const bytes = usize.From(row.Width * row.Height * 4)
+        if bytes > room - at return false
+        if !decodePiece(part, &row, work, at, bytes, codes) return false
+        at += bytes
+        i += 1
+    }
+    end = at
+    true
+}
+
+fn prepareClip(
+    data *const u8,
+    size usize,
+    &clip ClipSource,
+    level usize,
+    work *u8,
+    room usize,
+    &scratch DecodeScratch
+) i32 {
+    var row = MotionImage {}
+    var still = emptyImage()
+    var needed usize = 0
+    var at usize = 0
+    // SAFETY: openClip bounded the motion span; the workspace length is checked below.
+    unsafe {
+        const part = data + clip.Offset
+        if !readMotionImage(part, clip.Length, &clip.Layout, level, 0, &row) return -22
+        if PickImage(data, size, row.Side, &still) != 0 || still.Side != row.Side return -22
+        if !MotionRoom(part, clip.Length, level, &needed) return -22
+        if room < needed return -28
+        const ok = preparePieces(
+            part, clip.Length, &clip.Layout, level, work, room, scratch.Codes, &at
+        )
+        if !ok || !decodeImage(data, &still, work + at, room - at, &scratch) return -22
+    }
+    0
+}
+
+extern c fn Prepare(
+    data *const u8,
+    size usize,
+    pixels u32,
+    work *u8,
+    room usize,
+    history *u8,
+    codes *u8
+) i32 as iride_core_prepare {
+    var clip = ClipSource {}
+    const rc = openClip(data, size, &clip)
+    if rc != 0 return rc
+    // SAFETY: the caller supplies size readable bytes.
+    unsafe {
+        if Check(data, size) != 0 return -22
+    }
+    var level usize = 0
+    const picked = clipLevel(data, &clip, pixels, &level)
+    if picked != 0 return picked
+    var scratch = DecodeScratch { History = history Codes = codes }
+    prepareClip(data, size, &clip, level, work, room, &scratch)
+}

@@ -1,0 +1,94 @@
+package sinty.iride.tool
+
+import std.format
+import std.fs
+import std.text
+
+extern c fn verifyCompiled(data *const u8, size usize) i32 as iride_core_verify_file
+
+struct IconBlob {
+    Offset usize = 0
+    Length usize = 0
+    Crc u32 = 0
+}
+
+struct IconRow {
+    Side u32 = 0
+    Png IconBlob = IconBlob {}
+}
+
+extern c fn pickCompiled(
+    data *const u8,
+    size usize,
+    side u32,
+    &result IconRow
+) i32 as iride_core_pick_image
+
+fn openCompiled(file String) Result<own PackingBuffer, String> {
+    const bytes = readCompiled(file) else p { return .Err(p) }
+    const count = bytes.Len() else { return .Err("InputOutput") }
+    const room = nativeSize(count) else { return .Err("FileTooBig") }
+    const allocation = packingBuffer(room) else { return .Err("OutOfMemory") }
+    bytes.CopyToRaw(allocation.Data, count) else { return .Err("InputOutput") }
+    .Ok($allocation)
+}
+
+fn checkFile(&data PackingBuffer) Result<void, String> {
+    // SAFETY: data owns all Length bytes of the compiled file.
+    unsafe {
+        const status = verifyCompiled(data.Data, data.Length)
+        if status == -1 return .Err("NotIride")
+        if status == -2 return .Err("Version")
+        if status == -4 return .Err("TooLarge")
+        if status != 0 return .Err("Corrupt")
+    }
+    .Ok
+}
+
+fn stem(value String) String {
+    const n = text.ByteLen(value)
+    var first u64 = 0
+    var dot u64 = 0
+    var i u64 = 0
+    while i < n {
+        const c = text.ByteAt(value, i) else { break }
+        if c == 47 {
+            first = i + 1
+            dot = first
+        }
+        if c == 46 { dot = i }
+        i += 1
+    }
+    const end = dot if dot > first else n
+    const name = text.Slice(value, first, end) else { return "" }
+    name
+}
+
+fn saveIcon(&data PackingBuffer, side u32, name String, dir String) Result<void, String> {
+    var png = IconRow {}
+    // SAFETY: the core bounds the PNG within the compiled file. The owner stays live through save.
+    unsafe {
+        const status = pickCompiled(data.Data, data.Length, side, &png)
+        if status == -4 return .Err("TooLarge")
+        if status != 0 return .Err("Corrupt")
+        if png.Side != side return .Err("MissingSize")
+        fs.CreateDirectory(dir) else p { return .Err(fileError(p)) }
+        const file = dir + "/" + name + ".png"
+        saveFile(file, data.Data + png.Png.Offset, png.Png.Length) else p { return .Err(p) }
+    }
+    .Ok
+}
+
+fn exportCompiled(file String, root String, context String) Result<void, String> {
+    const opened = openCompiled(file) else p { return .Err(p) }
+    var data = opened
+    checkFile(&data) else p { return .Err(p) }
+    const name = stem(file)
+    const sides [10]u32 = [16, 22, 24, 32, 48, 64, 96, 128, 256, 512]
+    for side in sides {
+        const tag = format.U32(side)
+        const dir = root + "/" + tag + "x" + tag + "/" + context
+        saveIcon(&data, side, name, dir) else p { return .Err(p) }
+    }
+    .Ok
+}

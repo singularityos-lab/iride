@@ -1,0 +1,484 @@
+package sinty.iride.tool
+
+import std.format
+import std.fs
+import std.json
+import std.text
+
+enum DocumentIssue {
+    Manifest
+    Svg(LayerIssue)
+    File(fs.HostError)
+}
+
+struct Decoration {
+    Path String
+    Bounds RimBounds
+    EvenOdd bool
+}
+
+struct ShadowPlan {
+    Shape ShadowShape
+    Ink String
+}
+
+struct SvgGroup {
+    Children Option<own SvgLink>
+    Shade Option<ShadowPlan>
+    Clip Option<String>
+    EvenOdd bool
+}
+
+enum SvgAction {
+    Hidden
+    Image(String)
+    Rim(Decoration)
+    Group(own SvgGroup)
+}
+
+struct SvgLink {
+    Action SvgAction
+    Next Option<own SvgLink>
+}
+
+struct Selection {
+    Action SvgAction = .Hidden
+    Visible bool = false
+    Leads bool = false
+}
+
+struct SvgPlan {
+    Head Option<own SvgLink> = .None
+    Leads bool = false
+    Visible bool = false
+}
+
+struct SvgScope {
+    Side u16
+    Only PieceRun
+    DefaultBounds RimBounds
+}
+
+fn bounds(values [4]f64) RimBounds {
+    RimBounds { Left = values[0] Top = values[1] Right = values[2] Bottom = values[3] }
+}
+
+fn selected(piece PieceRun, only PieceRun) bool {
+    !only.Present || (piece.Present && text.Equal(piece.Name, only.Name))
+}
+
+fn useEvenOdd($value json.Value) Result<bool, ManifestIssue> {
+    if !hasValue(value) return .Ok(false)
+    const token = numberText($value) else p { return .Err(p) }
+    .Ok(text.Equal(token, "evenodd") || text.Equal(token, "1"))
+}
+
+fn pickLayer(
+    &row json.Object,
+    $base Option<String>,
+    side u16
+) Result<Option<String>, ManifestIssue> {
+    const opened = arrayValue(member(&row, "retouch")) else p { return .Err(p) }
+    var edits = opened
+    while edits.Len() != 0 {
+        const value = nextValue(&edits) else p { return .Err(p) }
+        const item = objectValue($value) else p { return .Err(p) }
+        var rule = item
+        const maxSide = uintValue(member(&rule, "up_to")) else p { return .Err(p) }
+        if u32.From(side) <= maxSide {
+            return stringValue(member(&rule, "layer"))
+        }
+    }
+    .Ok(base)
+}
+
+fn makeDecoration(
+    &row json.Object,
+    $path String,
+    evenodd bool,
+    &fallback RimBounds
+) Result<SvgAction, ManifestIssue> {
+    const light = optionalNumbers(member(&row, "light"), 4) else p { return .Err(p) }
+    const box = match light {
+        Some(zone): bounds(zone)
+        None: RimBounds {
+            Left = fallback.Left Top = fallback.Top Right = fallback.Right Bottom = fallback.Bottom
+        }
+    }
+    .Ok(.Rim(Decoration { Path = path Bounds = box EvenOdd = evenodd }))
+}
+
+fn leaf(&row json.Object, &scope SvgScope) Result<SvgAction, ManifestIssue> {
+    const rim = stringValue(member(&row, "rim")) else p { return .Err(p) }
+    const evenodd = useEvenOdd(member(&row, "rule")) else p { return .Err(p) }
+    match rim {
+        Some(path): makeDecoration(&row, $path, evenodd, &scope.DefaultBounds)
+        None: {
+            const base = stringValue(member(&row, "layer")) else p { return .Err(p) }
+            const name = pickLayer(&row, $base, scope.Side) else p { return .Err(p) }
+            match name {
+                None: .Ok(.Hidden)
+                Some(value): .Ok(.Image(value))
+            }
+        }
+    }
+}
+
+fn shadowPlan($value json.Value) Result<Option<ShadowPlan>, ManifestIssue> {
+    if !hasValue(value) return .Ok(.None)
+    const opened = objectValue($value) else p { return .Err(p) }
+    var info = opened
+    const x = numberValue(member(&info, "dx")) else p { return .Err(p) }
+    const y = numberValue(member(&info, "dy")) else p { return .Err(p) }
+    const blur = numberValue(member(&info, "blur")) else p { return .Err(p) }
+    const opacity = numberValue(member(&info, "opacity")) else p { return .Err(p) }
+    const shape = numbers(member(&info, "region"), 4) else p { return .Err(p) }
+    const inkValue = stringValue(member(&info, "color")) else p { return .Err(p) }
+    const ink = requiredText($inkValue) else p { return .Err(p) }
+    .Ok(.Some(ShadowPlan {
+        Shape = ShadowShape { X = x Y = y Blur = blur Opacity = opacity Region = bounds(shape) }
+        Ink = ink
+    }))
+}
+
+fn selectedGroup(
+    &row json.Object,
+    $children SvgPlan,
+    &scope SvgScope
+) Result<Selection, ManifestIssue> {
+    const SvgPlan { Head Leads Visible } = children
+    if scope.Only.Present && !Visible return .Ok(Selection {})
+    var shade Option<ShadowPlan> = .None
+    if !scope.Only.Present || Leads {
+        const painted = shadowPlan(member(&row, "shadow")) else p { return .Err(p) }
+        shade = painted
+    }
+    const clip = stringValue(member(&row, "clip")) else p { return .Err(p) }
+    const evenodd = useEvenOdd(member(&row, "rule")) else p { return .Err(p) }
+    .Ok(Selection {
+        Action = .Group(own SvgGroup {
+            Children = Head Shade = shade Clip = clip EvenOdd = evenodd
+        })
+        Visible = true
+        Leads = Leads
+    })
+}
+
+fn selectNode(
+    $value json.Value,
+    previous PieceRun,
+    &scope SvgScope
+) Result<Selection, ManifestIssue> {
+    const opened = objectValue($value) else p { return .Err(p) }
+    var row = opened
+    const ownPiece = stringValue(member(&row, "piece")) else p { return .Err(p) }
+    const piece = pieceName(ownPiece, previous)
+    const children = member(&row, "stack")
+    if hasValue(children) {
+        const entries = arrayValue($children) else p { return .Err(p) }
+        const nested = selectNodes($entries, piece, &scope) else p { return .Err(p) }
+        return selectedGroup(&row, $nested, &scope)
+    }
+    if !selected(piece, scope.Only) return .Ok(Selection {})
+    const element = leaf(&row, &scope) else p { return .Err(p) }
+    .Ok(Selection { Action = element Visible = true Leads = true })
+}
+
+struct Links {
+    Pending Option<own SvgLink>
+    Ordered Option<own SvgLink> = .None
+}
+
+fn reverseStep(&links Links) bool {
+    const entry = replace links.Pending with .None
+    match entry {
+        Some(item): {
+            const SvgLink { Action Next } = item
+            const prior = replace links.Ordered with .None
+            links.Ordered = .Some(own SvgLink { Action = Action Next = prior })
+            links.Pending = Next
+            true
+        }
+        None: false
+    }
+}
+
+fn selectNodes(
+    $entries own json.Array,
+    parent PieceRun,
+    &scope SvgScope
+) Result<SvgPlan, ManifestIssue> {
+    var rows = entries
+    var reversed Option<own SvgLink> = .None
+    var first = true
+    var leads = false
+    var visible = false
+    while rows.Len() != 0 {
+        const value = nextValue(&rows) else p { return .Err(p) }
+        const chosen = selectNode($value, parent, &scope) else p { return .Err(p) }
+        const Selection { Action Visible Leads } = chosen
+        if first {
+            leads = Leads
+            first = false
+        }
+        if Visible {
+            const prior = replace reversed with .None
+            reversed = .Some(own SvgLink { Action = Action Next = prior })
+            visible = true
+        }
+    }
+    var links = Links { Pending = reversed }
+    while reverseStep(&links) {}
+    const Links { Pending Ordered } = links
+    discard Pending
+    .Ok(SvgPlan { Head = Ordered Leads = leads Visible = visible })
+}
+
+struct SvgWriter {
+    Root String
+    Colors String
+    Width f64
+    Height f64
+    Side f64
+    Id usize = 0
+}
+
+fn layerReadStatus(path String, issue fs.HostError) fs.HostError {
+    const io = match issue {
+        Io: true
+        _: false
+    }
+    if !io return issue
+    const directory = fs.IsDirectory(path) else { return issue }
+    if directory return .IsDirectory
+    issue
+}
+
+fn writeImage(
+    &out text.Builder,
+    &writer SvgWriter,
+    name String
+) Result<void, DocumentIssue> {
+    if !LayerName(name) return .Err(.Manifest)
+    const path = writer.Root + "/" + name
+    const input = fs.ReadTextSync(path, 16777216) else p {
+        return .Err(.File(layerReadStatus(path, p)))
+    }
+    const xml = layer(input, writer.Id, writer.Width, writer.Height, writer.Colors) else p {
+        return .Err(.Svg(p))
+    }
+    discard out.Write(xml)
+    .Ok
+}
+
+fn openGroup(
+    &out text.Builder,
+    id usize,
+    colors String,
+    &group SvgGroup
+) Result<void, DocumentIssue> {
+    var shape = ShadowShape { X = 0.0 Y = 0.0 Blur = 0.0 Opacity = 0.0
+        Region = RimBounds { Left = 0.0 Top = 0.0 Right = 0.0 Bottom = 0.0 } }
+    var ink = ""
+    var shaded = false
+    const shade = replace group.Shade with .None
+    match shade {
+        Some(s): {
+            shape = s.Shape
+            ink = text.Copy(s.Ink)
+            shaded = true
+        }
+        None: {}
+    }
+    var path = ""
+    var clipped = false
+    const clip = replace group.Clip with .None
+    match clip {
+        Some(s): {
+            path = s
+            clipped = true
+        }
+        None: {}
+    }
+    var markup = ""
+    if GroupOpen(id, shaded, &shape, ink, colors, clipped, path, group.EvenOdd, &markup) != 0 {
+        return .Err(.Svg(.Path))
+    }
+    discard out.Write(markup)
+    .Ok
+}
+
+fn writeGroup(
+    &out text.Builder,
+    &writer SvgWriter,
+    $group own SvgGroup
+) Result<void, DocumentIssue> {
+    var ownedGroup = group
+    openGroup(&out, writer.Id, writer.Colors, &ownedGroup) else p { return .Err(p) }
+    const SvgGroup { Children Shade Clip EvenOdd } = ownedGroup
+    discard Shade
+    discard Clip
+    discard EvenOdd
+    writeNodes(&out, &writer, $Children) else p { return .Err(p) }
+    discard out.Write("</g>")
+    .Ok
+}
+
+fn writeAction(
+    &out text.Builder,
+    &writer SvgWriter,
+    $element SvgAction
+) Result<void, DocumentIssue> {
+    writer.Id += 1
+    match element {
+        Hidden: .Ok
+        Image(name): writeImage(&out, &writer, name)
+        Group(group): writeGroup(&out, &writer, $group)
+        Rim(info): {
+            var box = info.Bounds
+            const div = rimMarkup(writer.Id, info.Path, info.EvenOdd,
+                writer.Width, &box, writer.Side) else { return .Err(.Svg(.Path)) }
+            discard out.Write(div)
+            .Ok
+        }
+    }
+}
+
+fn writeNodes(
+    &out text.Builder,
+    &writer SvgWriter,
+    $nodes Option<own SvgLink>
+) Result<void, DocumentIssue> {
+    var pending = nodes
+    var running = true
+    while running {
+        const entry = replace pending with .None
+        match entry {
+            Some(item): {
+                const SvgLink { Action Next } = item
+                pending = Next
+                writeAction(&out, &writer, $Action) else p { return .Err(p) }
+            }
+            None: { running = false }
+        }
+    }
+    .Ok
+}
+
+fn documentBody(
+    data String,
+    directory String,
+    side u16,
+    colors String,
+    hasOnly bool,
+    onlyIndex usize
+) Result<String, DocumentIssue> {
+    const parsed = json.Parse(data) else { return .Err(.Manifest) }
+    const opened = objectValue($parsed) else { return .Err(.Manifest) }
+    var m = opened
+    var only = PieceRun {}
+    if hasOnly {
+        const selected = pieceAt(&m, onlyIndex) else { return .Err(.Manifest) }
+        only = selected
+    }
+    const canvas = numbers(member(&m, "canvas"), 2) else { return .Err(.Manifest) }
+    const box = numbers(member(&m, "box"), 4) else { return .Err(.Manifest) }
+    var scope = SvgScope {
+        Side = side Only = PieceRun { Name = text.Copy(only.Name) Present = only.Present }
+        DefaultBounds = bounds(box)
+    }
+    const list = arrayValue(member(&m, "stack")) else { return .Err(.Manifest) }
+    const plan = selectNodes($list, PieceRun {}, &scope) else { return .Err(.Manifest) }
+    const SvgPlan { Head Leads Visible } = plan
+    discard Leads
+    discard Visible
+    var out = text.NewBuilder()
+    var writer = SvgWriter { Root = text.Copy(directory) Colors = text.Copy(colors)
+        Width = canvas[0] Height = canvas[1] Side = f64.From(side) }
+    writeNodes(&out, &writer, $Head) else p { return .Err(p) }
+    const markup = out.Finish() else { return .Err(.Manifest) }
+    .Ok(markup)
+}
+
+fn documentStatus(issue DocumentIssue) i32 {
+    match issue {
+        Manifest: -1
+        Svg(layerIssue): layerStatus(layerIssue)
+        File(fileIssue): match fileIssue {
+            NotFound: -4
+            Permission: -5
+            TooLarge: -6
+            IsDirectory: -7
+            NotDirectory: -8
+            _: -9
+        }
+    }
+}
+
+fn fixedView(value f64) String {
+    const scaled = value * 1000000.0
+    if scaled > 1.0e300 || scaled < -1.0e300 return format.F64(value)
+    format.F64(round(scaled) / 1000000.0)
+}
+
+fn documentSvg(
+    data String,
+    directory String,
+    &meta Meta,
+    side u16,
+    colors String,
+    hasOnly bool,
+    onlyIndex usize
+) Result<String, DocumentIssue> {
+    const body = documentBody(data, directory, side, colors, hasOnly, onlyIndex) else p {
+        return .Err(p)
+    }
+    var box = ViewBox { Width = meta.Width Height = meta.Height }
+    var raw = meta.Box
+    FitView(meta.Width, meta.Height, &raw, side, &box)
+    var out = text.NewBuilder()
+    discard out.Write("<svg xmlns=\"http://www.w3.org/2000/svg\" ")
+    discard out.Write("xmlns:xlink=\"http://www.w3.org/1999/xlink\" ")
+    discard out.Write("width=\"" + format.F64(meta.Width) + "\" ")
+    discard out.Write("height=\"" + format.F64(meta.Height) + "\" viewBox=\"")
+    discard out.Write(fixedView(box.X) + " " + fixedView(box.Y) + " ")
+    discard out.Write(fixedView(box.Width) + " " + fixedView(box.Height) + "\"")
+    if side >= 32 { discard out.Write(" preserveAspectRatio=\"none\"") }
+    discard out.Write(">")
+    discard out.Write(body)
+    discard out.Write("</svg>")
+    const result = out.Finish() else { return .Err(.Manifest) }
+    .Ok(result)
+}
+
+extern c fn DocumentSvg(
+    data String,
+    directory String,
+    &meta Meta,
+    side u16,
+    colors String,
+    hasOnly bool,
+    onlyIndex usize,
+    &out String
+) i32 as iride_tool_document_svg {
+    const markup = documentSvg(data, directory, &meta, side, colors, hasOnly, onlyIndex) else p {
+        return documentStatus(p)
+    }
+    out = markup
+    0
+}
+
+extern c fn Retouch(data String, side u16, &out String) i32 as iride_tool_retouch {
+    const value = json.Parse(data) else { return -1 }
+    const opened = objectValue($value) else { return -1 }
+    var row = opened
+    const base = stringValue(member(&row, "layer")) else { return -1 }
+    const name = pickLayer(&row, $base, side) else { return -1 }
+    match name {
+        None: 0
+        Some(path): {
+            out = path
+            1
+        }
+    }
+}

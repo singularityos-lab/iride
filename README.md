@@ -12,7 +12,7 @@ device does not need to support SVG filters to show an icon.
 
 In development, the format can change without notice. SIT, the toolkit, shows an
 `.iride` file installed next to the SVG of the same name and libsingularity plays
-its motion. Light, dark and accent variants are not implemented yet.
+its motion. One file can carry light, dark and accent variants.
 
 ## Components
 
@@ -33,12 +33,15 @@ The source and file layouts are in [SPEC.md](SPEC.md).
 
 ## Build
 
-Zig 0.16. The compiler also needs GTK 4.22 or later and Cairo, `-Dtool=false` builds the library alone, `-Dpixbuf=true` adds the gdk-pixbuf loader.
+The Foundation SDK 1.0.1, Foundation Build, a C compiler and Make.
+The icon compiler needs GTK 4.22 or later, Cairo and zlib.
+`make lib` builds the library alone, `make pixbuf` adds the gdk-pixbuf loader,
+and `make wasm` builds the wasm32 library with Clang and wasm-ld.
 
 ```sh
-zig build
-zig build test
-zig build -Dtool=false
+make
+make check check-cli
+make install PREFIX=/usr/local
 ```
 
 ## License

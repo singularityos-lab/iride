@@ -1,0 +1,199 @@
+package sinty.iride.tool
+
+struct MotionFrame {
+    Side u16
+    X u16
+    Y u16
+    Width u16
+    Height u16
+    Compressed Payload
+}
+
+struct VectorBits {
+    A u32
+    B u32
+    C u32
+    D u32
+}
+
+struct PositionRow {
+    X u32
+    Y u32
+    Clip VectorBits
+}
+
+struct TrackRow {
+    Piece u8
+    Kind u8
+    Ease u8
+    At u32
+    Duration u32
+    From VectorBits
+}
+
+struct FrameRow {
+    Side u32
+    X u32
+    Y u32
+    Width u32
+    Height u32
+    Offset usize
+    Length usize
+}
+
+struct MotionRows {
+    Pieces *const MotionPosition
+    Tracks *const MotionLine
+    Frames *const MotionFrame
+    PieceCount u8
+    TrackCount u8
+    FrameCount u16
+}
+
+extern c fn floatBits(value f32) u32 as iride_tool_float_bits
+extern c fn writeClipLayout(
+    data *u8,
+    size usize,
+    duration u16,
+    pieces u8,
+    tracks u8,
+    levels u16
+) bool as iride_core_write_motion_layout
+extern c fn writePosition(
+    data *u8,
+    size usize,
+    i usize,
+    &row PositionRow
+) bool as iride_core_write_motion_piece
+extern c fn writeTrack(
+    data *u8,
+    size usize,
+    i usize,
+    &row TrackRow
+) bool as iride_core_write_motion_track
+extern c fn writeFrame(
+    out *u8,
+    size usize,
+    i usize,
+    &row FrameRow,
+    data *const u8
+) bool as iride_core_write_motion_image
+extern c fn checkMotion(data *const u8, size usize) bool as iride_core_verify_motion
+
+fn vectorBits(value MotionVector) VectorBits {
+    VectorBits {
+        A = floatBits(value.A) B = floatBits(value.B)
+        C = floatBits(value.C) D = floatBits(value.D)
+    }
+}
+
+fn durationFor(&rows MotionRows) Result<u16, PackIssue> {
+    var duration u32 = 0
+    var i usize = 0
+    // SAFETY: Tracks spans TrackCount records supplied by the caller.
+    unsafe {
+        while i < usize.From(rows.TrackCount) {
+            const row = *(rows.Tracks + i)
+            const end = u32.From(row.At) + u32.From(row.Duration)
+            if end > duration { duration = end }
+            i += 1
+        }
+    }
+    if duration == 0 || duration > 1000 return .Err(.MotionTooLong)
+    const length = u16.From(duration) else { return .Err(.MotionTooLong) }
+    .Ok(length)
+}
+
+fn packTracks(&out PackingBuffer, &rows MotionRows) Result<void, PackIssue> {
+    var i usize = 0
+    // SAFETY: Pieces and Tracks span their declared counts. Out has room for both tables.
+    unsafe {
+        while i < usize.From(rows.PieceCount) {
+            const p = *(rows.Pieces + i)
+            var row = PositionRow {
+                X = floatBits(p.X) Y = floatBits(p.Y) Clip = vectorBits(p.Clip)
+            }
+            if !writePosition(out.Data, out.Length, i, &row) return .Err(.Corrupt)
+            i += 1
+        }
+        i = 0
+        while i < usize.From(rows.TrackCount) {
+            const t = *(rows.Tracks + i)
+            var row = TrackRow {
+                Piece = t.Piece Kind = t.Kind Ease = t.Ease
+                At = u32.From(t.At) Duration = u32.From(t.Duration) From = vectorBits(t.From)
+            }
+            if !writeTrack(out.Data, out.Length, i, &row) return .Err(.Corrupt)
+            i += 1
+        }
+    }
+    .Ok
+}
+
+fn packFrames(&out PackingBuffer, &rows MotionRows, start usize) Result<void, PackIssue> {
+    var i usize = 0
+    var offset = start
+    // SAFETY: Frames spans FrameCount records with readable compressed payloads.
+    unsafe {
+        while i < usize.From(rows.FrameCount) {
+            const frame = *(rows.Frames + i)
+            const length = usize.From(frame.Compressed.Count)
+            var row = FrameRow {
+                Side = u32.From(frame.Side) X = u32.From(frame.X) Y = u32.From(frame.Y)
+                Width = u32.From(frame.Width) Height = u32.From(frame.Height)
+                Offset = offset Length = length
+            }
+            if !writeFrame(out.Data, out.Length, i, &row, frame.Compressed.Data) {
+                return .Err(.Corrupt)
+            }
+            offset += length
+            i += 1
+        }
+    }
+    .Ok
+}
+
+fn packMotion(&rows MotionRows) Result<PackedFile, PackIssue> {
+    const pieces = u16.From(rows.PieceCount)
+    const images = rows.FrameCount
+    if pieces == 0 || pieces > 20 || rows.TrackCount > 48 || images == 0 {
+        return .Err(.MotionLimit)
+    }
+    if images % pieces != 0 || images / pieces > 64 return .Err(.MotionLimit)
+    const duration = durationFor(&rows) else p { return .Err(p) }
+    const start = (u32.From(pieces) + u32.From(rows.TrackCount)) * 24 + u32.From(images) * 20 + 8
+    var length = u64.From(start)
+    var i usize = 0
+    // SAFETY: the caller provided FrameCount initialized records for the sizing pass.
+    unsafe {
+        while i < usize.From(images) {
+            const row = *(rows.Frames + i)
+            length += u64.From(row.Compressed.Count)
+            i += 1
+        }
+    }
+    if length > 2097152 return .Err(.MotionTooBig)
+    const size = nativeSize(length) else p { return .Err(p) }
+    const allocated = packingBuffer(size) else p { return .Err(p) }
+    var out = allocated
+    // SAFETY: the allocated output fits the clip header and rows.
+    unsafe {
+        const ok = writeClipLayout(
+            out.Data, out.Length, duration, rows.PieceCount, rows.TrackCount, images / pieces
+        )
+        if !ok return .Err(.MotionLimit)
+    }
+    packTracks(&out, &rows) else p { return .Err(p) }
+    packFrames(&out, &rows, usize.From(start)) else p { return .Err(p) }
+    // SAFETY: all clip bytes were initialized by the writer.
+    unsafe {
+        if !checkMotion(out.Data, out.Length) return .Err(.Corrupt)
+    }
+    .Ok(out.take())
+}
+
+extern c fn PackMotion(&rows MotionRows, &out PackedFile) i32 as iride_tool_pack_motion {
+    const result = packMotion(&rows) else p { return packingStatus(p) }
+    out = result
+    0
+}

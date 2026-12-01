@@ -1,0 +1,87 @@
+package sinty.iride.tool
+
+import std.fs
+import std.text
+
+struct IconSource {
+    Directory String
+    Data String
+    Info Meta
+}
+
+fn decodeError(problem DecodeIssue) String {
+    match problem {
+        Unknown: "UnknownField"
+        Missing: "MissingField"
+        Unexpected: "UnexpectedToken"
+        Character: "InvalidCharacter"
+        Number: "InvalidNumber"
+        Overflow: "Overflow"
+        Enum: "InvalidEnumTag"
+        Syntax: "SyntaxError"
+        Duplicate: "DuplicateField"
+        End: "UnexpectedEndOfInput"
+        Depth: "TooDeep"
+    }
+}
+
+fn manifestError(problem ManifestIssue) String {
+    match problem {
+        Shape: "UnexpectedToken"
+        Format: "UnsupportedFormat"
+        Canvas: "CanvasNotSquare"
+        Box: "BoxOutsideCanvas"
+        Empty: "EmptyStack"
+        Color: "BadColor"
+        ColorTwice: "ColorTwice"
+        Shade: "BadShade"
+        Node: "BadNode"
+        Name: "BadFileName"
+        Depth: "TooDeep"
+        MotionLimit: "MotionLimit"
+        Track: "BadTrack"
+        MotionTooLong: "MotionTooLong"
+        NoPiece: "NoPiece"
+        PieceOrder: "PieceOrder"
+        UnusedPiece: "UnusedPiece"
+    }
+}
+
+fn sourceDocumentError(problem DocumentIssue) String {
+    const status = documentStatus(problem)
+    if status == -2 return "LayerCanvas"
+    if status == -3 return "BadPath"
+    if status == -4 return "FileNotFound"
+    if status == -5 return "AccessDenied"
+    if status == -6 return "StreamTooLong"
+    if status == -7 return "IsDir"
+    if status == -8 return "NotDir"
+    if status == -9 return "Unexpected"
+    "BadLayer"
+}
+
+fn openSource(directory String) Result<IconSource, String> {
+    const data = fs.ReadTextSync(directory + "/iride.json", 16777216) else p {
+        return .Err(fileError(p))
+    }
+    checkSchema(data) else p { return .Err(decodeError(p)) }
+    validateManifest(data) else p { return .Err(manifestError(p)) }
+    const root = manifestObject(data) else p { return .Err(manifestError(p)) }
+    var obj = root
+    const info = readMeta(&obj) else p { return .Err(manifestError(p)) }
+    .Ok(IconSource { Directory = text.Copy(directory) Data = data Info = info })
+}
+
+fn sourceSvg(
+    &source IconSource,
+    colors String,
+    side u16,
+    only bool,
+    index usize
+) Result<own PackingBuffer, String> {
+    var info = source.Info
+    const svg = documentSvg(
+        source.Data, source.Directory, &info, side, colors, only, index
+    ) else p { return .Err(sourceDocumentError(p)) }
+    textBuffer(svg)
+}
