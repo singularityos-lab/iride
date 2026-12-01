@@ -16,8 +16,8 @@ lib: $(BUILD_DIR)/libiride.a $(BUILD_DIR)/libiride.so
 check:
 	$(FOUNDATION) lint $(project)
 
-$(core): $(sources)
-	FOUNDATION_C_COMPILER="$(CC)" FOUNDATION_ARCHIVER="$(AR)" 		$(FOUNDATION) build-library $(project) -o $(core_dir) --kind static --pic
+$(core): $(sources) Makefile
+	FOUNDATION_C_COMPILER="$(CC)" FOUNDATION_ARCHIVER="$(AR)" 		$(FOUNDATION) build-library $(project) -o $(core_dir) --kind static --pic --backend c
 
 $(BUILD_DIR)/abi.o: libiride/abi.c libiride/libiride.h $(core)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -I$(core_dir)/include -c $< -o $@
