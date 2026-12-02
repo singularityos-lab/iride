@@ -4,7 +4,7 @@ FOUNDATION ?= foundationc-selfhost
 
 core_dir := $(BUILD_DIR)/core
 core := $(core_dir)/lib/libiride_core.a
-project := libiride/foundation
+project := libiride
 sources := $(wildcard $(project)/src/*.fn) $(project)/foundation.package $(project)/foundation.lock
 
 .PHONY: all lib check install-lib
@@ -86,7 +86,7 @@ install-pixbuf: pixbuf
 	install -D -m 0644 pixbuf/dev.sinty.iride.xml "$(DESTDIR)$(PREFIX)/share/mime/packages/dev.sinty.iride.xml"
 
 FOUNDATION_BUILD ?= foundation
-cli_project := cmd/iride/foundation
+cli_project := iride
 cli_sources := $(wildcard $(cli_project)/src/*.fn $(cli_project)/native/*.c) \
 	$(cli_project)/foundation.package $(cli_project)/foundation.lock
 
@@ -100,12 +100,12 @@ check-cli:
 	$(FOUNDATION_BUILD) check "$(abspath $(cli_project))" --compiler "$(FOUNDATION_STAGE0)"
 	$(FOUNDATION) lint "$(abspath $(cli_project))"
 
-$(BUILD_DIR)/iride: $(cli_sources) $(core) cmd/iride/foundation-cc.sh
+$(BUILD_DIR)/iride: $(cli_sources) $(core) $(cli_project)/foundation-cc.sh
 	$(FOUNDATION_BUILD) check "$(abspath $(cli_project))" --compiler "$(FOUNDATION_STAGE0)"
 	IRIDE_CC="$(CC)" IRIDE_CPPFLAGS="$(CPPFLAGS)" IRIDE_CFLAGS="$(CFLAGS)" \
 		IRIDE_LDFLAGS="$(LDFLAGS)" IRIDE_LDLIBS="$(LDLIBS)" IRIDE_PKG_CONFIG="$(PKG_CONFIG)" \
 		IRIDE_CORE="$(abspath $(core))" \
-		FOUNDATION_C_COMPILER="$(abspath cmd/iride/foundation-cc.sh)" \
+		FOUNDATION_C_COMPILER="$(abspath $(cli_project)/foundation-cc.sh)" \
 		$(FOUNDATION) build "$(abspath $(cli_project))" -o "$@" --backend c
 
 install: install-lib install-cli
