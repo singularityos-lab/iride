@@ -52,7 +52,7 @@ $(wasm_core): $(sources) $(project)/foundation.wasm.lock
 	cp $(project)/src/*.fn $(wasm_project)/src/
 	cp $(project)/foundation.package $(wasm_project)/foundation.package
 	cp $(project)/foundation.wasm.lock $(wasm_project)/foundation.lock
-	$(FOUNDATION_STAGE0) build-library $(wasm_project) -o $(wasm_core_dir) --kind static 		--target freestanding --triple wasm32-unknown-unknown --cc $(WASM_CC) --backend llvm
+	$(FOUNDATION_STAGE0) build-library $(wasm_project) -o $(wasm_core_dir) --kind static 		--target freestanding --triple wasm32-unknown-unknown --cc $(WASM_CC) --backend c
 
 $(BUILD_DIR)/wasm-abi.o: libiride/abi.c libiride/libiride.h $(wasm_core)
 	$(WASM_CC) --target=wasm32-unknown-unknown -ffreestanding -O2 		-I$(wasm_core_dir)/include -c $< -o $@
