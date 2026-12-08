@@ -19,7 +19,7 @@ check:
 $(core): $(sources) Makefile
 	FOUNDATION_C_COMPILER="$(CC)" FOUNDATION_ARCHIVER="$(AR)" 		$(FOUNDATION) build-library $(project) -o $(core_dir) --kind static --pic --backend c
 
-$(BUILD_DIR)/abi.o: libiride/abi.c libiride/libiride.h $(core)
+$(BUILD_DIR)/abi.o: libiride/native/abi.c libiride/native/libiride.h $(core)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -I$(core_dir)/include -c $< -o $@
 
 $(BUILD_DIR)/libiride.a: $(core) $(BUILD_DIR)/abi.o
@@ -30,7 +30,7 @@ $(BUILD_DIR)/libiride.so: $(BUILD_DIR)/libiride.a libiride/libiride.map
 	$(CC) -shared $(LDFLAGS) -Wl,--version-script=libiride/libiride.map -o $@ 		-Wl,--whole-archive $< -Wl,--no-whole-archive -lm -pthread
 
 install-lib: lib
-	install -D -m 0644 libiride/libiride.h "$(DESTDIR)$(PREFIX)/include/libiride.h"
+	install -D -m 0644 libiride/native/libiride.h "$(DESTDIR)$(PREFIX)/include/libiride.h"
 	install -D -m 0644 $(BUILD_DIR)/libiride.a "$(DESTDIR)$(PREFIX)/lib/libiride.a"
 	install -D -m 0755 $(BUILD_DIR)/libiride.so "$(DESTDIR)$(PREFIX)/lib/libiride.so"
 	install -D -m 0644 libiride/libiride.vapi "$(DESTDIR)$(PREFIX)/share/vala/vapi/libiride.vapi"
@@ -54,10 +54,10 @@ $(wasm_core): $(sources) $(project)/foundation.wasm.lock
 	cp $(project)/foundation.wasm.lock $(wasm_project)/foundation.lock
 	$(FOUNDATION_STAGE0) build-library $(wasm_project) -o $(wasm_core_dir) --kind static 		--target freestanding --triple wasm32-unknown-unknown --cc $(WASM_CC) --backend c
 
-$(BUILD_DIR)/wasm-abi.o: libiride/abi.c libiride/libiride.h $(wasm_core)
+$(BUILD_DIR)/wasm-abi.o: libiride/native/abi.c libiride/native/libiride.h $(wasm_core)
 	$(WASM_CC) --target=wasm32-unknown-unknown -ffreestanding -O2 		-I$(wasm_core_dir)/include -c $< -o $@
 
-$(BUILD_DIR)/wasm-runtime.o: libiride/wasm.c $(wasm_core)
+$(BUILD_DIR)/wasm-runtime.o: libiride/native/wasm.c $(wasm_core)
 	$(WASM_CC) --target=wasm32-unknown-unknown -ffreestanding -O2 		-I$(wasm_core_dir)/include -c $< -o $@
 
 $(BUILD_DIR)/libiride.wasm: $(BUILD_DIR)/wasm-abi.o $(BUILD_DIR)/wasm-runtime.o $(wasm_core)
@@ -72,7 +72,7 @@ pixbuf := $(BUILD_DIR)/libpixbufloader-iride.so
 
 pixbuf: $(pixbuf)
 
-$(BUILD_DIR)/loader.o: pixbuf/loader.c $(core)
+$(BUILD_DIR)/loader.o: pixbuf/native/loader.c $(core)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -I$(core_dir)/include \
 		$$($(PKG_CONFIG) --cflags $(pixbuf_pkgs)) -c $< -o $@
 
