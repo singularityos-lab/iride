@@ -1,5 +1,7 @@
 package sinty.iride.tool
 
+import sinty.iride
+
 struct Payload {
     Data *u8
     Count u32
@@ -21,39 +23,6 @@ struct LookImage {
     File Payload
 }
 
-extern c fn writeLayout(out *u8, n usize, moving bool, count u32) bool as iride_core_write_layout
-extern c fn writeCanvasImage(
-    out *u8,
-    n usize,
-    row usize,
-    side u16,
-    offset u32,
-    data *const u8,
-    count u32
-) bool as iride_core_write_image
-extern c fn writeMovement(
-    out *u8,
-    n usize,
-    offset u32,
-    data *const u8,
-    count u32
-) bool as iride_core_write_movement
-extern c fn writeLookLayout(
-    out *u8,
-    n usize,
-    row usize,
-    count u8
-) bool as iride_core_write_variant_header
-extern c fn writeLook(
-    out *u8,
-    n usize,
-    row usize,
-    offset u32,
-    data *const u8,
-    count u32,
-    scheme u8,
-    accent u8
-) bool as iride_core_write_variant
 extern c fn copyPacked(data *void, source *const void, n usize) *void as memcpy
 
 enum PackIssue {
@@ -110,11 +79,11 @@ fn fillCanvas(
     var offset = header + usize.From(count) * 16
     // SAFETY: rows covers count images. The caller sized out for every payload.
     unsafe {
-        if !writeLayout(out.Data, out.Length, moving, count) return .Err(.Size)
+        if !iride.WriteLayout(out.Data, out.Length, moving, count) return .Err(.Size)
         while i < usize.From(count) {
             const image = *(rows + i)
             const at = u32.From(offset) else { return .Err(.Size) }
-            const ok = writeCanvasImage(
+            const ok = iride.WriteImage(
                 out.Data, out.Length, header + i * 16, image.Side, at,
                 image.Png.Data, image.Png.Count
             )
@@ -124,7 +93,8 @@ fn fillCanvas(
         }
         if moving {
             const at = u32.From(offset) else { return .Err(.Size) }
-            if !writeMovement(out.Data, out.Length, at, move.Data, move.Count) return .Err(.Size)
+            const placed = iride.WriteMovement(out.Data, out.Length, at, move.Data, move.Count)
+            if !placed return .Err(.Size)
         }
     }
     .Ok
@@ -168,11 +138,11 @@ fn fillLooks(
     // SAFETY: base and each look span their declared lengths. Out is large enough for all of them.
     unsafe {
         discard copyPacked(out.Data, base.Data, baseLength)
-        if !writeLookLayout(out.Data, out.Length, baseLength, count) return .Err(.Size)
+        if !iride.WriteVariantHeader(out.Data, out.Length, baseLength, count) return .Err(.Size)
         while i < usize.From(count) {
             const look = *(looks + i)
             const at = u32.From(offset) else { return .Err(.Size) }
-            const ok = writeLook(
+            const ok = iride.WriteVariant(
                 out.Data, out.Length, baseLength + 8 + i * 16, at,
                 look.File.Data, look.File.Count, look.Scheme, look.Accent
             )

@@ -1,4 +1,0 @@
-format foundation.lock/v1
-root sinty.iride 0.1.0
-target freestanding
-native c iride_core - sha256:333a2bc9fd75e8f25c6c1bcb1fbea5dc5d4438d07ff3b08b2ed51141da993966

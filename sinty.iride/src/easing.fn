@@ -1,6 +1,6 @@
 package sinty.iride
 
-struct MotionState {
+struct motionState {
     MoveX f64 = 0.0
     MoveY f64 = 0.0
     ScaleX f64 = 1.0
@@ -58,8 +58,8 @@ fn ease(kind u8, p f64) f64 {
     bezier(y, 1.0, (low + high) / 2.0)
 }
 
-extern c fn ApplyTrack(
-    &state MotionState,
+fn applyTrack(
+    &state motionState,
     kind u8,
     curve u8,
     t f64,
@@ -69,7 +69,7 @@ extern c fn ApplyTrack(
     b f32,
     c f32,
     d f32
-) void as iride_core_apply_track {
+) void {
     const p = unit((t - f64.From(at)) / f64.From(duration))
     const left = 1.0 - ease(curve, p)
     if kind == 0 {

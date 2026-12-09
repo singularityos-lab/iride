@@ -1,7 +1,6 @@
 package sinty.iride.tool
 
 import std.json
-import std.text
 
 struct Meta {
     Width f64

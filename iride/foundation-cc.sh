@@ -10,4 +10,4 @@ done
 
 libs=$("${IRIDE_PKG_CONFIG:-pkg-config}" --libs gtk4 cairo)
 exec ${IRIDE_CC:-cc} ${IRIDE_CPPFLAGS:-} ${IRIDE_CFLAGS:-} "$@" \
-    "$IRIDE_CORE" ${IRIDE_LDFLAGS:-} $libs ${IRIDE_LDLIBS:-}
+    ${IRIDE_LDFLAGS:-} $libs ${IRIDE_LDLIBS:-}

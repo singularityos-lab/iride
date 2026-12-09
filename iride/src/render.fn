@@ -1,5 +1,6 @@
 package sinty.iride.tool
 
+import sinty.iride
 import std.io
 
 extern c fn gtkInit() i32 as gtk_init_check
@@ -58,14 +59,6 @@ extern c fn newContext(surface *void) *void as cairo_create
 extern c fn contextStatus(context *void) i32 as cairo_status
 extern c fn dropContext(context *void) void as cairo_destroy
 
-extern c fn averageImage(
-    data *const u8,
-    n usize,
-    out *u8,
-    room usize,
-    side u16,
-    samples u16
-) bool as iride_core_average
 
 enum DrawIssue {
     Gtk
@@ -166,7 +159,7 @@ fn downsample(data *const u8, len usize, side u16, samples u16) Result<own DrawS
         const src = imageData(big.Value)
         const dst = imageData(out.Value)
         if isNull(src) || isNull(dst) return .Err(.Cairo)
-        const averaged = averageImage(src, usize.From(wide), dst, usize.From(small), side, samples)
+        const averaged = iride.Average(src, usize.From(wide), dst, usize.From(small), side, samples)
         if !averaged return .Err(.Cairo)
         markImage(out.Value)
     }
@@ -235,33 +228,12 @@ extern c fn DropPng(owner *void) void as iride_tool_drop_png {
     unsafe { dropPngBuffer(owner) }
 }
 
-struct PixelBounds {
-    X u32 = 0
-    Y u32 = 0
-    Width u32 = 0
-    Height u32 = 0
-}
-
 struct CroppedImage {
-    Bounds PixelBounds
+    Bounds iride.PixelBounds
     Data *u8
     Length usize
 }
 
-extern c fn cropBounds(
-    data *const u8,
-    n usize,
-    side u16,
-    &out PixelBounds
-) bool as iride_core_pixel_crop
-extern c fn copyCrop(
-    data *const u8,
-    n usize,
-    side u16,
-    &area PixelBounds,
-    out *u8,
-    room usize
-) bool as iride_core_copy_crop
 extern c fn allocateCrop(bytes usize) *u8 as g_try_malloc
 extern c fn freeCrop(data *void) void as g_free
 
@@ -274,16 +246,16 @@ extern c fn RenderCrop(
 ) i32 as iride_tool_render_crop {
     const surface = downsample(data, len, side, samples) else p { return drawStatus(p) }
     const n = usize.From(u32.From(side) * u32.From(side) * 4)
-    var area = PixelBounds {}
+    var area = iride.PixelBounds {}
     // SAFETY: Cairo owns the initialized ARGB32 data until surface is dropped.
     unsafe {
         const pixels = imageData(surface.Value)
         if isNull(pixels) return -2
-        if !cropBounds(pixels, n, side, &area) return -5
+        if !iride.PixelCrop(pixels, n, side, &area) return -5
         const room = usize.From(area.Width * area.Height * 4)
         const cut = allocateCrop(room)
         if isNull(cut) return -6
-        if !copyCrop(pixels, n, side, &area, cut, room) {
+        if !iride.CopyCrop(pixels, n, side, &area, cut, room) {
             freeCrop(cut)
             return -2
         }

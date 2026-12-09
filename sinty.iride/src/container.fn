@@ -1,26 +1,24 @@
 package sinty.iride
 
-struct Layout {
+struct fileLayout {
     Table usize
     Count usize
 }
 
+// Holds the offset, length and CRC-32 of a span inside a file.
 struct Blob {
-    Offset usize
-    Length usize
-    Crc u32
+    Offset usize = 0
+    Length usize = 0
+    Crc u32 = 0
 }
 
+// Holds the side of an image and the span of its PNG.
 struct ImageRow {
-    Side u32
-    Data Blob
+    Side u32 = 0
+    Data Blob = Blob {}
 }
 
-extern c fn ReadLayout(data *const u8, size usize, &layout Layout) i32 as iride_core_read_layout {
-    readLayout(data, size, &layout)
-}
-
-fn readLayout(data *const u8, size usize, &layout Layout) i32 {
+fn readLayout(data *const u8, size usize, &layout fileLayout) i32 {
     if size < 12 || read32(data, 0) != 1145655881 || read16(data, 4) != 69 return -1
     const version = read16(data, 6)
     if version != 1 && version != 3 return -2
@@ -45,25 +43,18 @@ fn readBlob(data *const u8, size usize, e usize, &blob Blob) bool {
     true
 }
 
-extern c fn ReadImage(
-    data *const u8,
-    size usize,
-    i usize,
-    &row ImageRow
-) bool as iride_core_read_image {
-    var layout = Layout { Table = 0 Count = 0 }
-    if readLayout(data, size, &layout) != 0 || i >= layout.Count return false
-    readImageRow(data, size, layout.Table + i * 16, &row)
-}
-
 fn readImageRow(data *const u8, size usize, e usize, &row ImageRow) bool {
     if !readBlob(data, size, e + 4, &row.Data) || row.Data.Length == 0 return false
     row.Side = read16(data, e)
     true
 }
 
-extern c fn ReadMovement(data *const u8, size usize, &blob Blob) i32 as iride_core_read_movement {
-    var layout = Layout { Table = 0 Count = 0 }
+fn readMovement(
+    data *const u8,
+    size usize,
+    &blob Blob
+) i32 {
+    var layout = fileLayout { Table = 0 Count = 0 }
     const result = readLayout(data, size, &layout)
     if result != 0 return result
     if layout.Table == 12 return 0
@@ -71,13 +62,15 @@ extern c fn ReadMovement(data *const u8, size usize, &blob Blob) i32 as iride_co
     1
 }
 
-extern c fn PickImage(
+// Finds the image row for pixels in an Iride container. Reads size bytes at data, which the caller
+// owns and keeps alive for the call. Stores the side and the span of the PNG inside data in row.
+fn PickImage(
     data *const u8,
     size usize,
     pixels u32,
     &row ImageRow
-) i32 as iride_core_pick_image {
-    var layout = Layout { Table = 0 Count = 0 }
+) i32 {
+    var layout = fileLayout { Table = 0 Count = 0 }
     const result = readLayout(data, size, &layout)
     if result != 0 return result
     var i usize = 0
@@ -86,16 +79,16 @@ extern c fn PickImage(
         if row.Side >= pixels return 0
         i += 1
     }
-    -4
+    - 4
 }
 
-extern c fn ScanImages(
+fn scanImages(
     data *const u8,
     size usize,
     verify bool,
     &position usize
-) i32 as iride_core_scan_images {
-    var layout = Layout { Table = 0 Count = 0 }
+) i32 {
+    var layout = fileLayout { Table = 0 Count = 0 }
     const result = readLayout(data, size, &layout)
     if result != 0 return result
     var i usize = 0
@@ -128,12 +121,14 @@ extern c fn ScanImages(
     0
 }
 
-extern c fn WriteLayout(
+// Writes the file header for n images, with a motion slot when moving, into out, which holds size
+// writable bytes owned by the caller.
+fn WriteLayout(
     out *u8,
     size usize,
     moving bool,
     n u32
-) bool as iride_core_write_layout {
+) bool {
     if n == 0 || n > 4096 return false
     var table usize = 12
     var version u32 = 1
@@ -148,7 +143,9 @@ extern c fn WriteLayout(
     true
 }
 
-extern c fn WriteImage(
+// Writes the table entry at e for an image of side pixels whose PNG of len bytes at data starts at
+// offset at. out holds size writable bytes.
+fn WriteImage(
     out *u8,
     size usize,
     e usize,
@@ -156,18 +153,20 @@ extern c fn WriteImage(
     at u32,
     data *const u8,
     len u32
-) bool as iride_core_write_image {
+) bool {
     if e > size || size - e < 16 || !writeBlob(out, size, e + 4, at, data, len) return false
     write32(out, e, u32.From(side))
     true
 }
 
-extern c fn WriteMovement(
+// Writes the motion slot for a motion of len bytes at data that starts at offset at. out holds
+// size writable bytes.
+fn WriteMovement(
     out *u8,
     size usize,
     at u32,
     data *const u8,
     len u32
-) bool as iride_core_write_movement {
+) bool {
     size >= 24 && writeBlob(out, size, 12, at, data, len)
 }

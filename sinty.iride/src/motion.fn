@@ -1,6 +1,6 @@
 package sinty.iride
 
-struct MotionLayout {
+struct motionLayout {
     Duration u32 = 0
     Pieces usize = 0
     Tracks usize = 0
@@ -8,6 +8,7 @@ struct MotionLayout {
     Table usize = 0
 }
 
+// Holds one motion image: side, crop rectangle and compressed span.
 struct MotionImage {
     Side u32 = 0
     X u32 = 0
@@ -18,18 +19,10 @@ struct MotionImage {
     Length usize = 0
 }
 
-extern c fn ReadMotionLayout(
-    data *const u8,
-    size usize,
-    &motion MotionLayout
-) bool as iride_core_read_motion_layout {
-    readMotionLayout(data, size, &motion)
-}
-
 fn readMotionLayout(
     data *const u8,
     size usize,
-    &motion MotionLayout
+    &motion motionLayout
 ) bool {
     if size < 8 || size > 2097152 return false
     const duration = read16(data, 0)
@@ -48,22 +41,10 @@ fn readMotionLayout(
     true
 }
 
-extern c fn ReadMotionImage(
-    data *const u8,
-    size usize,
-    level usize,
-    piece usize,
-    &row MotionImage
-) bool as iride_core_read_motion_image {
-    var motion = MotionLayout {}
-    if !readMotionLayout(data, size, &motion) return false
-    readMotionImage(data, size, &motion, level, piece, &row)
-}
-
 fn readMotionImage(
     data *const u8,
     size usize,
-    &motion MotionLayout,
+    &motion motionLayout,
     level usize,
     piece usize,
     &row MotionImage
@@ -90,6 +71,7 @@ fn readMotionImage(
     true
 }
 
+// Holds four f32 values stored as bits.
 struct MotionValues {
     A u32 = 0
     B u32 = 0
@@ -97,12 +79,14 @@ struct MotionValues {
     D u32 = 0
 }
 
+// Holds the origin and clip of a motion piece.
 struct MotionPiece {
     X u32 = 0
     Y u32 = 0
     Clip MotionValues = MotionValues {}
 }
 
+// Holds one animated track of a motion piece.
 struct MotionTrack {
     Piece u8 = 0
     Kind u8 = 0
@@ -124,15 +108,6 @@ fn readMotionValues(data *const u8, at usize, &value MotionValues) bool {
     validReal(value.A) && validReal(value.B) && validReal(value.C) && validReal(value.D)
 }
 
-extern c fn ReadMotionPiece(
-    data *const u8,
-    size usize,
-    i usize,
-    &row MotionPiece
-) bool as iride_core_read_motion_piece {
-    readMotionPiece(data, size, i, &row)
-}
-
 fn readMotionPiece(data *const u8, size usize, i usize, &row MotionPiece) bool {
     if size < 8 return false
     const n = usize.From(byteAt(data, 2))
@@ -142,15 +117,6 @@ fn readMotionPiece(data *const u8, size usize, i usize, &row MotionPiece) bool {
     row.X = read32(data, at)
     row.Y = read32(data, at + 4)
     validReal(row.X) && validReal(row.Y) && readMotionValues(data, at + 8, &row.Clip)
-}
-
-extern c fn ReadMotionTrack(
-    data *const u8,
-    size usize,
-    i usize,
-    &row MotionTrack
-) bool as iride_core_read_motion_track {
-    readMotionTrack(data, size, i, &row)
 }
 
 fn readMotionTrack(data *const u8, size usize, i usize, &row MotionTrack) bool {
@@ -182,29 +148,31 @@ fn writeMotionValues(out *u8, at usize, &value MotionValues) void {
     write32(out, at + 12, value.D)
 }
 
-extern c fn WriteMotionLayout(
+// Writes the motion header. out holds size writable bytes.
+fn WriteMotionLayout(
     out *u8,
     size usize,
     duration u16,
     pieces u8,
     tracks u8,
     levels u16
-) bool as iride_core_write_motion_layout {
+) bool {
     if size < 8 return false
     write16(out, 0, u32.From(duration))
     write8(out, 2, u32.From(pieces))
     write8(out, 3, u32.From(tracks))
     write32(out, 4, u32.From(levels))
-    var layout = MotionLayout {}
+    var layout = motionLayout {}
     readMotionLayout(out, size, &layout)
 }
 
-extern c fn WriteMotionPiece(
+// Writes piece i from row. out holds size writable bytes.
+fn WriteMotionPiece(
     out *u8,
     size usize,
     i usize,
     &row MotionPiece
-) bool as iride_core_write_motion_piece {
+) bool {
     if size < 8 || i >= usize.From(byteAt(out, 2)) return false
     const at = i * 24 + 8
     if size < at + 24 return false
@@ -214,12 +182,13 @@ extern c fn WriteMotionPiece(
     true
 }
 
-extern c fn WriteMotionTrack(
+// Writes track i from row. out holds size writable bytes.
+fn WriteMotionTrack(
     out *u8,
     size usize,
     i usize,
     &row MotionTrack
-) bool as iride_core_write_motion_track {
+) bool {
     if size < 8 || i >= usize.From(byteAt(out, 3)) return false
     const at = (usize.From(byteAt(out, 2)) + i) * 24 + 8
     if size < at + 24 return false
@@ -233,14 +202,15 @@ extern c fn WriteMotionTrack(
     true
 }
 
-extern c fn WriteMotionImage(
+// Writes image i from row, with its compressed pixels at data. out holds size writable bytes.
+fn WriteMotionImage(
     out *u8,
     size usize,
     i usize,
     &row MotionImage,
     data *const u8
-) bool as iride_core_write_motion_image {
-    var layout = MotionLayout {}
+) bool {
+    var layout = motionLayout {}
     if !readMotionLayout(out, size, &layout) || i >= layout.Levels * layout.Pieces return false
     if row.Offset > size || row.Length > size - row.Offset return false
     const at = layout.Table + i * 20
@@ -265,7 +235,7 @@ extern c fn WriteMotionImage(
     true
 }
 
-fn verifyMotionRows(data *const u8, size usize, &motion MotionLayout) bool {
+fn verifyMotionRows(data *const u8, size usize, &motion motionLayout) bool {
     var p = MotionPiece {}
     var i usize = 0
     while i < motion.Pieces {
@@ -281,8 +251,10 @@ fn verifyMotionRows(data *const u8, size usize, &motion MotionLayout) bool {
     true
 }
 
-extern c fn VerifyMotion(data *const u8, size usize) bool as iride_core_verify_motion {
-    var motion = MotionLayout {}
+// Verifies a motion block. Reads size bytes at data, which the caller owns and keeps alive for the
+// call.
+fn VerifyMotion(data *const u8, size usize) bool {
+    var motion = motionLayout {}
     if !readMotionLayout(data, size, &motion) return false
     if !verifyMotionRows(data, size, &motion) return false
     var last u32 = 0
@@ -303,14 +275,14 @@ extern c fn VerifyMotion(data *const u8, size usize) bool as iride_core_verify_m
     true
 }
 
-extern c fn FindMotionLevel(
+fn findMotionLevel(
     data *const u8,
     size usize,
     pixels u32,
     &result usize
-) i32 as iride_core_find_motion_level {
+) i32 {
     if pixels < 32 return -2
-    var motion = MotionLayout {}
+    var motion = motionLayout {}
     if !readMotionLayout(data, size, &motion) return -1
     var i usize = 0
     var row = MotionImage {}
@@ -322,16 +294,16 @@ extern c fn FindMotionLevel(
         }
         i += 1
     }
-    -3
+    - 3
 }
 
-extern c fn MotionRoom(
+fn motionRoom(
     data *const u8,
     size usize,
     level usize,
     &bytes usize
-) bool as iride_core_motion_room {
-    var motion = MotionLayout {}
+) bool {
+    var motion = motionLayout {}
     if !readMotionLayout(data, size, &motion) return false
     var row = MotionImage {}
     if !readMotionImage(data, size, &motion, level, 0, &row) return false

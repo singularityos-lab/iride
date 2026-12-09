@@ -1,0 +1,5 @@
+format foundation.lock/v1
+root sinty.iride.data 0.1.0
+target linux
+package sinty.iride 0.1.0 sha256:7aba9b49f49afe30cc9bd9a90ac1a45025cb9e1d145fc317c4a359046afb8f97 path ../sinty.iride
+edge sinty.iride.data sinty.iride

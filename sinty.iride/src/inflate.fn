@@ -1,6 +1,6 @@
 package sinty.iride
 
-struct BitInput {
+struct bitInput {
     Data *const u8
     End usize
     At usize
@@ -12,13 +12,13 @@ struct BitInput {
     Failed bool
 }
 
-fn takeByte(&r BitInput) u32 {
+fn takeByte(&r bitInput) u32 {
     if r.At == r.ChunkEnd {
         if !r.Png {
             r.Failed = true
             return 0
         }
-        var chunk = PngChunk { Next = 0 Offset = 0 Length = 0 }
+        var chunk = pngChunk { Next = 0 Offset = 0 Length = 0 }
         if pngData(r.Data, r.End, r.NextChunk, &chunk) != 1 {
             r.Failed = true
             return 0
@@ -32,7 +32,7 @@ fn takeByte(&r BitInput) u32 {
     value
 }
 
-fn bits(&r BitInput, n u32) u32 {
+fn bits(&r bitInput, n u32) u32 {
     while r.Count < n {
         const byte = takeByte(&r)
         if r.Failed return 0
@@ -45,7 +45,7 @@ fn bits(&r BitInput, n u32) u32 {
     v
 }
 
-fn alignInput(&r BitInput) void {
+fn alignInput(&r bitInput) void {
     r.Bits = 0
     r.Count = 0
 }
@@ -96,7 +96,7 @@ fn makeCodes(lengths *const u8, start usize, n usize, table *u8, at usize) bool 
     true
 }
 
-fn symbol(&r BitInput, table *const u8, at usize) u32 {
+fn symbol(&r bitInput, table *const u8, at usize) u32 {
     var code u32 = 0
     var first u32 = 0
     var offset u32 = 0
@@ -137,7 +137,7 @@ fn fixedCodes(table *u8) bool {
     makeCodes(table, 0, 32, table, distanceTable())
 }
 
-fn dynamicCodes(&r BitInput, table *u8) bool {
+fn dynamicCodes(&r bitInput, table *u8) bool {
     const literals = usize.From(bits(&r, 5) + 257)
     const distances = usize.From(bits(&r, 5) + 1)
     const n = usize.From(bits(&r, 4) + 4)
@@ -161,7 +161,7 @@ fn dynamicCodes(&r BitInput, table *u8) bool {
         makeCodes(table, literals, distances, table, distanceTable())
 }
 
-fn decodeLengths(&r BitInput, table *u8, total usize) bool {
+fn decodeLengths(&r bitInput, table *u8, total usize) bool {
     var at usize = 0
     while at < total {
         const s = symbol(&r, table, literalTable())
@@ -191,7 +191,7 @@ fn decodeLengths(&r BitInput, table *u8, total usize) bool {
     true
 }
 
-fn matchLength(&r BitInput, s u32) usize {
+fn matchLength(&r bitInput, s u32) usize {
     if s <= 264 return usize.From(s - 254)
     if s == 285 return 258
     const code = s - 265
@@ -200,14 +200,14 @@ fn matchLength(&r BitInput, s u32) usize {
     usize.From(base + bits(&r, n) + 3)
 }
 
-fn matchDistance(&r BitInput, s u32) usize {
+fn matchDistance(&r bitInput, s u32) usize {
     if s < 4 return usize.From(s + 1)
     const n = s / 2 - 1
     const base = (s % 2 + 2) << n
     usize.From(base + bits(&r, n) + 1)
 }
 
-struct InflateOutput {
+struct inflateOutput {
     Data *u8
     Room usize
     At usize
@@ -216,7 +216,7 @@ struct InflateOutput {
     Filter u8
 }
 
-fn putByte(&out InflateOutput, byte u32) bool {
+fn putByte(&out inflateOutput, byte u32) bool {
     if out.Stride == 0 {
         write8(out.Data, out.At, byte)
     } else {
@@ -227,13 +227,13 @@ fn putByte(&out InflateOutput, byte u32) bool {
     true
 }
 
-fn backByte(&out InflateOutput, distance usize) u32 {
+fn backByte(&out inflateOutput, distance usize) u32 {
     const at = out.At - distance
     if out.Stride == 0 return u32.From(byteAt(out.Data, at))
     u32.From(byteAt(out.History, at % 32768))
 }
 
-fn storedBlock(&r BitInput, &out InflateOutput) i32 {
+fn storedBlock(&r bitInput, &out inflateOutput) i32 {
     alignInput(&r)
     const n = bits(&r, 16)
     const check = bits(&r, 16)
@@ -249,7 +249,7 @@ fn storedBlock(&r BitInput, &out InflateOutput) i32 {
     0
 }
 
-fn copyMatch(&r BitInput, &out InflateOutput, table *const u8, s u32) i32 {
+fn copyMatch(&r bitInput, &out inflateOutput, table *const u8, s u32) i32 {
     const length = matchLength(&r, s)
     const d = symbol(&r, table, distanceTable())
     if d > 29 return -1
@@ -265,7 +265,7 @@ fn copyMatch(&r BitInput, &out InflateOutput, table *const u8, s u32) i32 {
     0
 }
 
-fn compressedBlock(&r BitInput, &out InflateOutput, table *const u8) i32 {
+fn compressedBlock(&r bitInput, &out inflateOutput, table *const u8) i32 {
     var s = symbol(&r, table, literalTable())
     while s != 256 {
         if s > 285 return -1
@@ -281,31 +281,31 @@ fn compressedBlock(&r BitInput, &out InflateOutput, table *const u8) i32 {
     0
 }
 
-fn inflateBlock(&r BitInput, &out InflateOutput, table *u8, kind u32) i32 {
+fn inflateBlock(&r bitInput, &out inflateOutput, table *u8, kind u32) i32 {
     if kind == 0 return storedBlock(&r, &out)
     if kind == 1 && !fixedCodes(table) return -1
     if kind == 2 && !dynamicCodes(&r, table) return -1
     compressedBlock(&r, &out, table)
 }
 
-extern c fn Inflate(
+fn inflate(
     data *const u8,
     size usize,
     out *u8,
     room usize,
     table *u8
-) bool as iride_core_inflate {
-    var r = BitInput {
+) bool {
+    var r = bitInput {
         Data = data End = size At = 0 ChunkEnd = size NextChunk = 0
         Png = false Bits = 0 Count = 0 Failed = false
     }
-    var output = InflateOutput {
+    var output = inflateOutput {
         Data = out Room = room At = 0 History = out Stride = 0 Filter = 0
     }
     inflateStream(&r, &output, table)
 }
 
-fn inflateStream(&r BitInput, &out InflateOutput, table *u8) bool {
+fn inflateStream(&r bitInput, &out inflateOutput, table *u8) bool {
     if out.Room == 0 return true
     const cmf = takeByte(&r)
     takeByte(&r)

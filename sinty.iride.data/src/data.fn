@@ -1,0 +1,321 @@
+package sinty.iride.data
+
+import sinty.iride
+import std.bytes
+
+extern c fn nativeAllocate(count usize, size usize) *void as calloc
+
+extern c fn nativeRelease(pointer *void) void as free
+
+extern c fn nativeCopy(
+    target *void,
+    source *const void,
+    size usize
+) *void as memcpy
+
+fn allocateBytes(size usize) *u8 {
+    // SAFETY: calloc returns zeroed storage of size bytes or null.
+    unsafe {
+        return pointerCast<*u8>(nativeAllocate(size, 1))
+    }
+}
+
+fn releaseBytes(pointer *u8) void {
+    // SAFETY: pointer came from allocateBytes, or is null, and is released once.
+    unsafe {
+        nativeRelease(pointerCast<*void>(pointer))
+    }
+}
+
+fn copyBytes(target *u8, source *const u8, size usize) void {
+    // SAFETY: the caller proves both spans hold size bytes and do not overlap.
+    unsafe {
+        discard nativeCopy(
+            pointerCast<*void>(target),
+            pointerCast<*const void>(source),
+            size
+        )
+    }
+}
+
+// Picks the light or the dark look of an icon.
+enum Scheme {
+    // The look for light surfaces.
+    Light
+    // The look for dark surfaces.
+    Dark
+}
+
+fn schemeCode(scheme Scheme) u32 {
+    match scheme {
+        Light: 0
+        Dark: 1
+    }
+}
+
+// Holds a copy of an Iride file, or of one look inside it, in native
+// memory the reader works on.
+struct IconData {
+    pointer *u8
+    size usize
+
+    // Returns the number of bytes.
+    fn Len(self) u64 {
+        u64.From(self.size)
+    }
+
+    // Returns a copy of the bytes.
+    fn Bytes(self) Result<own bytes.Bytes, i32> {
+        copyOut(self.pointer, self.size)
+    }
+
+    // Picks the look of the icon for a scheme. With accented, it prefers
+    // the pair of icons that TintFrame colours.
+    fn Look(self, scheme Scheme, accented bool) Result<IconLook, i32> {
+        var selection = iride.LookSelection {}
+        const rc = iride.LookSpan(
+            self.pointer,
+            self.size,
+            schemeCode(scheme),
+            accented,
+            &selection
+        )
+        if rc != 0 return .Err(rc)
+        const black = spanOf(self, selection.BlackAt, selection.BlackLen)
+        match black {
+            Ok(first): {
+                const white = spanOf(self, selection.WhiteAt, selection.WhiteLen)
+                match white {
+                    Ok(second): {
+                        return .Ok(IconLook { Black = first White = second })
+                    }
+                    Err(code): {
+                        return .Err(code)
+                    }
+                }
+            }
+            Err(code): {
+                return .Err(code)
+            }
+        }
+    }
+
+    // Reads the motion of the icon drawn at a size in pixels.
+    fn Motion(self, pixels u32) Result<MotionSize, i32> {
+        var duration u32 = 0
+        var side u32 = 0
+        var room usize = 0
+        const rc = iride.Motion(self.pointer, self.size, pixels, &duration, &side, &room)
+        if rc != 0 return .Err(rc)
+        .Ok(MotionSize { Duration = duration Side = side WorkSize = u64.From(room) })
+    }
+
+    // Decodes the motion of the icon at a size in pixels into a workspace.
+    fn Prepare(self, pixels u32, motion MotionSize) Result<Work, i32> {
+        const room = usize.From(motion.WorkSize)
+        if room == 0 return .Err(-22)
+        const work = allocateBytes(room)
+        if isNull(work) return .Err(-12)
+        const history = allocateBytes(32768)
+        const codes = allocateBytes(1024)
+        if isNull(history) || isNull(codes) {
+            releaseBytes(work)
+            releaseBytes(history)
+            releaseBytes(codes)
+            return .Err(-12)
+        }
+        const rc = iride.Prepare(self.pointer, self.size, pixels, work, room, history, codes)
+        releaseBytes(history)
+        releaseBytes(codes)
+        if rc != 0 {
+            releaseBytes(work)
+            return .Err(rc)
+        }
+        .Ok(Work { pointer = work size = room })
+    }
+
+    // Draws the frame at a time in milliseconds as premultiplied BGRA
+    // pixels, side rows of side pixels.
+    fn Frame(
+        self,
+        pixels u32,
+        msec f64,
+        work Work,
+        side u32
+    ) Result<own bytes.Bytes, i32> {
+        const size = framePixels(side) else code {
+            return .Err(code)
+        }
+        const out = allocateBytes(size)
+        if isNull(out) return .Err(-12)
+        const rc = iride.Frame(
+            self.pointer,
+            self.size,
+            pixels,
+            msec,
+            work.pointer,
+            work.size,
+            out,
+            size
+        )
+        if rc != 0 {
+            releaseBytes(out)
+            return .Err(rc)
+        }
+        const drawn = copyOut(out, size)
+        releaseBytes(out)
+        drawn
+    }
+
+    fn drop(&self) void {
+        releaseBytes(self.pointer)
+    }
+}
+
+// Copies the bytes of an Iride file for the reader.
+fn NewIconData(file bytes.Bytes) Result<IconData, i32> {
+    const length = file.Len() else {
+        return .Err(-22)
+    }
+    if length == 0 return .Err(-22)
+    const size = usize.From(length)
+    const storage = allocateBytes(size)
+    if isNull(storage) return .Err(-12)
+    // SAFETY: the new storage holds size bytes.
+    unsafe {
+        file.CopyToRaw(storage, length) else {
+            releaseBytes(storage)
+            return .Err(-22)
+        }
+    }
+    .Ok(IconData { pointer = storage size = size })
+}
+
+fn spanOf(data IconData, at usize, size usize) Result<IconData, i32> {
+    if at > data.size || size > data.size - at return .Err(-22)
+    if size == 0 return .Ok(emptyData())
+    const storage = allocateBytes(size)
+    if isNull(storage) return .Err(-12)
+    // SAFETY: the span lies inside data and the new storage holds size bytes.
+    unsafe {
+        copyBytes(storage, data.pointer + at, size)
+    }
+    .Ok(IconData { pointer = storage size = size })
+}
+
+fn emptyData() IconData {
+    // SAFETY: a null pointer with no size is never read or released.
+    unsafe {
+        return IconData { pointer = null<*u8>() size = 0 }
+    }
+}
+
+// Holds the look picked for a scheme: the icon drawn in black, and the
+// same icon drawn in white when the look takes an accent colour.
+struct IconLook {
+    // Holds the black icon, or the only one.
+    Black IconData
+    // Holds the white icon, empty when the look has no accent.
+    White IconData
+
+    // Tells whether the look has a white icon to tint with an accent.
+    fn Accented(self) bool {
+        self.White.size > 0
+    }
+}
+
+// Holds what playing the motion of an icon needs.
+struct MotionSize {
+    // Holds the length of the motion in milliseconds.
+    Duration u32
+    // Holds the side of each frame in pixels.
+    Side u32
+    // Holds the size of the workspace IconData.Prepare fills.
+    WorkSize u64
+}
+
+// Holds the decoded pieces of a motion that IconData.Frame draws from.
+struct Work {
+    pointer *u8
+    size usize
+
+    fn drop(&self) void {
+        releaseBytes(self.pointer)
+    }
+}
+
+fn framePixels(side u32) Result<usize, i32> {
+    const count = usize.From(side)
+    if count == 0 || count > 4096 return .Err(-22)
+    .Ok(count * count * 4)
+}
+
+// Colours a frame drawn in black and the same frame drawn in white with
+// an accent, given as 0xRRGGBB.
+fn TintFrame(
+    black bytes.Bytes,
+    white bytes.Bytes,
+    rgb u32
+) Result<own bytes.Bytes, i32> {
+    const blackSize = black.Len() else {
+        return .Err(-22)
+    }
+    const whiteSize = white.Len() else {
+        return .Err(-22)
+    }
+    if blackSize != whiteSize || blackSize == 0 return .Err(-22)
+    const size = usize.From(blackSize)
+    const first = allocateBytes(size)
+    const second = allocateBytes(size)
+    const out = allocateBytes(size)
+    if isNull(first) || isNull(second) || isNull(out) {
+        releaseBytes(first)
+        releaseBytes(second)
+        releaseBytes(out)
+        return .Err(-12)
+    }
+    var rc = -22
+    if copyBoth(black, white, first, second, size) {
+        rc = iride.Tint(first, second, size, rgb, out, size)
+    }
+    releaseBytes(first)
+    releaseBytes(second)
+    if rc != 0 {
+        releaseBytes(out)
+        return .Err(rc)
+    }
+    const tinted = copyOut(out, size)
+    releaseBytes(out)
+    tinted
+}
+
+fn copyBoth(
+    black bytes.Bytes,
+    white bytes.Bytes,
+    first *u8,
+    second *u8,
+    size usize
+) bool {
+    const length = u64.From(size)
+    // SAFETY: first and second each hold size writable bytes.
+    unsafe {
+        black.CopyToRaw(first, length) else {
+            return false
+        }
+        white.CopyToRaw(second, length) else {
+            return false
+        }
+    }
+    true
+}
+
+fn copyOut(pointer *u8, size usize) Result<own bytes.Bytes, i32> {
+    if size == 0 return .Ok(bytes.FromText(""))
+    // SAFETY: the caller proves pointer holds size readable bytes.
+    unsafe {
+        const copied = bytes.CopyFromRaw(pointer, u64.From(size)) else {
+            return .Err(-12)
+        }
+        return .Ok($copied)
+    }
+}

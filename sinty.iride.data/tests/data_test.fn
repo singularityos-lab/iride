@@ -1,0 +1,137 @@
+package sinty.iride.data
+
+import std.bytes
+import std.fs
+
+fn sample() IconData {
+    const file = fs.ReadBytesSync("../testdata/list-add.iride", 1048576) else {
+        panic("cannot read the sample icon")
+    }
+    match NewIconData(file) {
+        Ok(data): data
+        Err(_): {
+            panic("cannot copy the sample icon")
+        }
+    }
+}
+
+test "an icon without looks is its own light and dark look" {
+    const data = sample()
+    match data.Look(.Dark, true) {
+        Ok(look): {
+            expect(look.Black.Len() == data.Len())
+            expect(!look.Accented())
+        }
+        Err(_): {
+            expect(false)
+        }
+    }
+}
+
+test "the motion of an icon plays frames of its side" {
+    const data = sample()
+    const motion = data.Motion(48) else code {
+        discard code
+        panic("no motion")
+    }
+    expect(motion.Duration > 0)
+    expect(motion.Side >= 48)
+    expect(motion.WorkSize > 0)
+    const work = data.Prepare(48, motion) else code {
+        discard code
+        panic("no workspace")
+    }
+    const first = data.Frame(48, 0.0, work, motion.Side) else code {
+        discard code
+        panic("no first frame")
+    }
+    const middle = data.Frame(
+        48,
+        f64.From(motion.Duration) / 2.0,
+        work,
+        motion.Side
+    ) else code {
+        discard code
+        panic("no middle frame")
+    }
+    const side = u64.From(motion.Side)
+    const firstSize = first.Len() else {
+        panic("no size")
+    }
+    expect(firstSize == side * side * 4)
+    expect(!bytes.ConstantTimeEqual(first, middle))
+}
+
+test "a frame needs a side the workspace was prepared for" {
+    const data = sample()
+    const motion = data.Motion(48) else code {
+        discard code
+        panic("no motion")
+    }
+    const work = data.Prepare(48, motion) else code {
+        discard code
+        panic("no workspace")
+    }
+    match data.Frame(48, 0.0, work, 0) {
+        Ok(_): {
+            expect(false)
+        }
+        Err(code): {
+            expect(code == -22)
+        }
+    }
+}
+
+fn pixel(level u64, alpha u64) own bytes.Bytes {
+    const made = bytes.NewBuilder(4) else {
+        panic("no builder")
+    }
+    var builder = made
+    var index = 0
+    while index < 3 {
+        builder.WriteByte(level) else {
+            panic("no byte")
+        }
+        index += 1
+    }
+    builder.WriteByte(alpha) else {
+        panic("no byte")
+    }
+    const data = builder.Finish() else {
+        panic("no pixel")
+    }
+    $data
+}
+
+test "tint colours white pixels with the accent" {
+    const black = pixel(0, 127)
+    const white = pixel(127, 127)
+    const tinted = TintFrame(black, white, 16711680) else code {
+        discard code
+        panic("no tint")
+    }
+    const size = tinted.Len() else {
+        panic("no size")
+    }
+    expect(size == 4)
+    expect(!bytes.ConstantTimeEqual(tinted, black))
+    match TintFrame(black, bytes.FromText("ab"), 0) {
+        Ok(_): {
+            expect(false)
+        }
+        Err(code): {
+            expect(code == -22)
+        }
+    }
+}
+
+test "empty data is not an icon" {
+    match NewIconData(bytes.FromText("")) {
+        Ok(_): {
+            expect(false)
+        }
+        Err(code): {
+            expect(code == -22)
+        }
+    }
+}

@@ -1,6 +1,6 @@
 package sinty.iride
 
-struct Matrix {
+struct matrix {
     A f64 = 0.0
     B f64 = 0.0
     C f64 = 0.0
@@ -12,7 +12,7 @@ struct Matrix {
     I f64 = 0.0
 }
 
-struct Projection {
+struct projection {
     OriginX f64
     OriginY f64
     MoveX f64
@@ -25,12 +25,12 @@ struct Projection {
     TiltSin f64
 }
 
-extern c fn Transform(
-    &p Projection,
+fn transform(
+    &p projection,
     side f64,
-    &forward Matrix,
-    &inverse Matrix
-) bool as iride_core_transform {
+    &forward matrix,
+    &inverse matrix
+) bool {
     const ox = p.OriginX * side
     const oy = p.OriginY * side
     const xx = p.RotateCos * p.ScaleX
@@ -47,7 +47,7 @@ extern c fn Transform(
     const z = -zx * ox - zy * oy
     const centre = side / 2.0
 
-    const m = Matrix {
+    const m = matrix {
         A = xx - centre * zx
         B = xy - centre * zy
         C = x - centre * z
@@ -65,7 +65,7 @@ extern c fn Transform(
     if det > -0.000001 && det < 0.000001 return false
 
     forward = m
-    inverse = Matrix {
+    inverse = matrix {
         A = a / det
         B = (m.C * m.H - m.B * m.I) / det
         C = (m.B * m.F - m.C * m.E) / det

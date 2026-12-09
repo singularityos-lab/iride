@@ -1,3 +1,5 @@
 format foundation.workspace/v1
 member iride iride
-member libiride libiride library
+member sinty.iride sinty.iride library
+member sinty.iride.data sinty.iride.data library
+member sinty.iride.abi sinty.iride.abi library

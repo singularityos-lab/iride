@@ -1,11 +1,13 @@
 package sinty.iride
 
-extern c fn LoaderReserve(
+// Computes in capacity the buffer size that holds size plus count bytes, growing current in powers
+// of two up to 32 MiB.
+fn LoaderReserve(
     size usize,
     count usize,
     current usize,
     &capacity usize
-) i32 as iride_core_loader_reserve {
+) i32 {
     const limit usize = 33554432
     if size > limit || count > limit - size return -22
     const needed = size + count
@@ -21,16 +23,18 @@ extern c fn LoaderReserve(
     0
 }
 
-extern c fn LoaderInspect(
+// Stores in largest the largest image of a file. Reads size bytes at data, which the caller owns
+// and keeps alive for the call.
+fn LoaderInspect(
     data *const u8,
     size usize,
     &largest ImageRow
-) i32 as iride_core_loader_inspect {
+) i32 {
     // SAFETY: the loader supplies size readable bytes for the accumulated chunks.
     unsafe {
         if Check(data, size) != 0 return -22
     }
-    var layout = Layout { Table = 0 Count = 0 }
+    var layout = fileLayout { Table = 0 Count = 0 }
     if readLayout(data, size, &layout) != 0 return -22
     if !readImageRow(data, size, layout.Table + (layout.Count - 1) * 16, &largest) return -22
     0
@@ -42,13 +46,15 @@ fn square(data *const u8, size usize, side u32) bool {
     pngWord(data, 16) == side && pngWord(data, 20) == side
 }
 
-extern c fn LoaderChoose(
+// Stores in chosen the image that best fits width by height. Reads size bytes at data, which the
+// caller owns and keeps alive for the call.
+fn LoaderChoose(
     data *const u8,
     size usize,
     width i32,
     height i32,
     &chosen ImageRow
-) i32 as iride_core_loader_choose {
+) i32 {
     if width == 0 || height == 0 return -61
     var requested i32 = 1
     if width > requested {

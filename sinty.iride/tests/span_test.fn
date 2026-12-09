@@ -1,0 +1,100 @@
+package sinty.iride
+
+import std.fs
+
+extern c fn testAllocate(count usize, size usize) *void as calloc
+
+extern c fn testRelease(pointer *void) void as free
+
+struct Sample {
+    pointer *u8
+    size usize
+
+    fn drop(&self) void {
+        // SAFETY: the storage came from calloc and is released once.
+        unsafe {
+            testRelease(pointerCast<*void>(self.pointer))
+        }
+    }
+}
+
+fn sample() Sample {
+    const file = fs.ReadBytesSync("../testdata/list-add.iride", 1048576) else {
+        panic("cannot read the sample icon")
+    }
+    const length = file.Len() else {
+        panic("no length")
+    }
+    const size = usize.From(length)
+    // SAFETY: the new storage holds size bytes and CopyToRaw fills it.
+    unsafe {
+        const storage = pointerCast<*u8>(testAllocate(size, 1))
+        file.CopyToRaw(storage, length) else {
+            panic("cannot copy the sample icon")
+        }
+        return Sample { pointer = storage size = size }
+    }
+}
+
+test "a compiled icon passes the check and garbage does not" {
+    const data = sample()
+    expect(Check(data.pointer, data.size) == 0)
+    expect(VerifyFile(data.pointer, data.size) == 0)
+    expect(Check(data.pointer, 16) == -22)
+}
+
+test "pick returns a png span inside the file" {
+    const data = sample()
+    var png = Blob { Offset = 0 Length = 0 Crc = 0 }
+    var side u32 = 0
+    expect(Pick(data.pointer, data.size, 48, &png, &side) == 0)
+    expect(png.Offset > 0)
+    expect(png.Length > 0)
+    expect(png.Offset + png.Length <= data.size)
+    expect(side >= 48)
+}
+
+test "the look of an icon without variants is the whole file" {
+    const data = sample()
+    var selection = LookSelection {}
+    expect(LookSpan(data.pointer, data.size, 1, true, &selection) == 0)
+    expect(selection.BlackAt == 0)
+    expect(selection.BlackLen == data.size)
+    expect(selection.WhiteLen == 0)
+    expect(LookSpan(data.pointer, data.size, 2, false, &selection) == -22)
+}
+
+test "motion frames draw into the caller buffers" {
+    const data = sample()
+    var duration u32 = 0
+    var side u32 = 0
+    var room usize = 0
+    expect(Motion(data.pointer, data.size, 48, &duration, &side, &room) == 0)
+    expect(duration > 0)
+    // SAFETY: every buffer is allocated with the size passed alongside it.
+    unsafe {
+        const work = pointerCast<*u8>(testAllocate(room, 1))
+        const history = pointerCast<*u8>(testAllocate(32768, 1))
+        const codes = pointerCast<*u8>(testAllocate(1024, 1))
+        expect(Prepare(data.pointer, data.size, 48, work, room, history, codes) == 0)
+        const pixels = usize.From(side) * usize.From(side) * 4
+        const out = pointerCast<*u8>(testAllocate(pixels, 1))
+        expect(Frame(data.pointer, data.size, 48, 0.0, work, room, out, pixels) == 0)
+        expect(Frame(data.pointer, data.size, 48, 0.0, work, room, out, 4) != 0)
+        testRelease(pointerCast<*void>(out))
+        testRelease(pointerCast<*void>(codes))
+        testRelease(pointerCast<*void>(history))
+        testRelease(pointerCast<*void>(work))
+    }
+}
+
+test "the writer lays out a file the reader accepts" {
+    // SAFETY: out holds 64 bytes and every write stays inside it.
+    unsafe {
+        const out = pointerCast<*u8>(testAllocate(64, 1))
+        expect(WriteLayout(out, 64, false, 1))
+        expect(!WriteLayout(out, 4, false, 1))
+        testRelease(pointerCast<*void>(out))
+    }
+    expect(Samples(48) > 0)
+}

@@ -84,7 +84,7 @@ fn pngHeader(data *const u8, size usize, side u16) bool {
     pngWord(data, 24) == 134610944 && byteAt(data, 28) == 0
 }
 
-struct PngChunk {
+struct pngChunk {
     Next usize
     Offset usize
     Length usize
@@ -94,7 +94,7 @@ fn pngData(
     data *const u8,
     size usize,
     start usize,
-    &chunk PngChunk
+    &chunk pngChunk
 ) i32 {
     var at = start
     while at <= size && size - at >= 12 {
@@ -110,10 +110,10 @@ fn pngData(
         }
         at += 12 + length
     }
-    -1
+    - 1
 }
 
-fn putPngByte(&out InflateOutput, byte u32) bool {
+fn putPngByte(&out inflateOutput, byte u32) bool {
     const stride = out.Stride
     const column = out.At % (stride + 1)
     if column == 0 {
@@ -136,7 +136,7 @@ fn putPngByte(&out InflateOutput, byte u32) bool {
     }
 }
 
-extern c fn DecodePng(
+fn decodePng(
     data *const u8,
     size usize,
     side u16,
@@ -144,7 +144,7 @@ extern c fn DecodePng(
     room usize,
     history *u8,
     table *u8
-) bool as iride_core_decode_png {
+) bool {
     if !pngHeader(data, size, side) return false
     if side == 0 return true
     const rows = usize.From(side)
@@ -154,11 +154,11 @@ extern c fn DecodePng(
     if room / stride < rows || limit / (stride + 1) < rows return false
     const streamSize = (stride + 1) * rows
 
-    var r = BitInput {
+    var r = bitInput {
         Data = data End = size At = 0 ChunkEnd = 0 NextChunk = 33
         Png = true Bits = 0 Count = 0 Failed = false
     }
-    var output = InflateOutput {
+    var output = inflateOutput {
         Data = out Room = streamSize At = 0 History = history Stride = stride Filter = 0
     }
     if !inflateStream(&r, &output, table) return false

@@ -1,5 +1,7 @@
 package sinty.iride.tool
 
+import sinty.iride
+
 struct MotionBatch {
     Rows *void
     Count u16 = 0
@@ -72,8 +74,8 @@ fn framePayload(
     const svg = sourceSvg(&src, colors, side, true, piece) else p { return .Err(p) }
     // SAFETY: the crop owns independently allocated pixels and compression copies the span.
     unsafe {
-        var crop = CroppedImage { Bounds = PixelBounds {} Data = null<*u8>() Length = 0 }
-        const status = RenderCrop(svg.Data, svg.Length - 1, side, samplesFor(side), &crop)
+        var crop = CroppedImage { Bounds = iride.PixelBounds {} Data = null<*u8>() Length = 0 }
+        const status = RenderCrop(svg.Data, svg.Length - 1, side, iride.Samples(side), &crop)
         if status != 0 return .Err(rasterError(status))
         const packed = compressPixels(crop.Data, crop.Length)
         DropCrop(crop.Data)

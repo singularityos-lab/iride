@@ -1,8 +1,10 @@
 format foundation.package/v1
-name sinty.iride
+name sinty.iride.abi
 version 0.1.0
 language 1
 fcs standard
 source src
+test_source tests
 native_library c
 native_name iride_core
+dependency sinty.iride 0.1.0 path ../sinty.iride

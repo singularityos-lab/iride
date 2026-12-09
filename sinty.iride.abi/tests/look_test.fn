@@ -1,0 +1,36 @@
+package sinty.iride.abi
+
+import std.fs
+
+extern c fn testAllocate(count usize, size usize) *void as calloc
+
+extern c fn testRelease(pointer *void) void as free
+
+test "look points inside the caller's buffer" {
+    const file = fs.ReadBytesSync("../testdata/list-add.iride", 1048576) else {
+        panic("cannot read the sample icon")
+    }
+    const length = file.Len() else {
+        panic("no length")
+    }
+    const size = usize.From(length)
+    // SAFETY: data is allocated here and returned pointers are only compared.
+    unsafe {
+        const data = pointerCast<*const u8>(testAllocate(size, 1))
+        file.CopyToRaw(pointerCast<*u8>(data), length) else {
+            panic("cannot copy the sample icon")
+        }
+        const black = pointerCast<**const u8>(testAllocate(1, sizeOf<*const u8>()))
+        const white = pointerCast<**const u8>(testAllocate(1, sizeOf<*const u8>()))
+        var blackSize usize = 0
+        var whiteSize usize = 0
+        expect(Look(data, size, 1, 1, black, &blackSize, white, &whiteSize) == 0)
+        expect(*black == data)
+        expect(blackSize == size)
+        expect(isNull(*white))
+        expect(whiteSize == 0)
+        testRelease(pointerCast<*void>(white))
+        testRelease(pointerCast<*void>(black))
+        testRelease(pointerCast<*void>(data))
+    }
+}

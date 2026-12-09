@@ -1,6 +1,7 @@
 package sinty.iride.tool
 
-extern c fn samplesFor(side u16) u16 as iride_core_samples
+import sinty.iride
+
 extern c fn detachPng(owner *void, size *void) *u8 as g_byte_array_steal
 
 fn buildSizes() [36]u16 {
@@ -42,7 +43,7 @@ fn renderStill(&src IconSource, colors String, side u16) Result<CanvasImage, Str
     // SAFETY: svg is readable until scope exit; the PNG owns independent bytes.
     unsafe {
         var png = PngResult { Data = null<*const u8>() Count = 0 Owner = null<*void>() }
-        const status = RenderPng(svg.Data, svg.Length - 1, side, samplesFor(side), &png)
+        const status = RenderPng(svg.Data, svg.Length - 1, side, iride.Samples(side), &png)
         if status != 0 return .Err(rasterError(status))
         const data = detachPng(png.Owner, null<*void>())
         DropPng(png.Owner)

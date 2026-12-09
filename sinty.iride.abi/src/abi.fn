@@ -1,0 +1,178 @@
+package sinty.iride.abi
+
+import sinty.iride
+
+// Checks a complete Iride file of size bytes at data. Returns 0 or -22.
+extern c fn Check(data *const u8, size usize) i32 as iride_check {
+    iride.Check(data, size)
+}
+
+// Points png at the PNG for pixels inside the caller's data, without
+// copying, and stores its length and side.
+extern c fn Pick(
+    data *const u8,
+    size usize,
+    pixels u32,
+    png **const u8,
+    &length usize,
+    &side u32
+) i32 as iride_pick {
+    var found = iride.Blob { Offset = 0 Length = 0 Crc = 0 }
+    const rc = iride.Pick(data, size, pixels, &found, &side)
+    if rc != 0 return rc
+    // SAFETY: Pick bounded the span inside data and png is writable.
+    unsafe {
+        *png = data + found.Offset
+    }
+    length = found.Length
+    0
+}
+
+// Points out at the embedded file for scheme and accent inside the
+// caller's data, without copying.
+extern c fn Variant(
+    data *const u8,
+    size usize,
+    scheme u32,
+    accent u32,
+    out **const u8,
+    &length usize
+) i32 as iride_variant {
+    var found = iride.Blob { Offset = 0 Length = 0 Crc = 0 }
+    const rc = iride.Variant(data, size, scheme, accent, &found)
+    if rc != 0 return rc
+    // SAFETY: Variant bounded the span inside data and out is writable.
+    unsafe {
+        *out = data + found.Offset
+    }
+    length = found.Length
+    0
+}
+
+// Reads the motion of data for pixels and the workspace size it needs.
+extern c fn Motion(
+    data *const u8,
+    size usize,
+    pixels u32,
+    &duration u32,
+    &side u32,
+    &work usize
+) i32 as iride_motion {
+    iride.Motion(data, size, pixels, &duration, &side, &work)
+}
+
+// Colours size bytes of black and white pixels into the caller's out.
+extern c fn Tint(
+    black *const u8,
+    white *const u8,
+    size usize,
+    rgb u32,
+    out *u8,
+    room usize
+) i32 as iride_tint {
+    iride.Tint(black, white, size, rgb, out, room)
+}
+
+// Draws the frame at t milliseconds from the caller's prepared work
+// into the caller's out.
+extern c fn Frame(
+    data *const u8,
+    size usize,
+    pixels u32,
+    t f64,
+    work *const u8,
+    room usize,
+    out *u8,
+    capacity usize
+) i32 as iride_frame {
+    iride.Frame(data, size, pixels, t, work, room, out, capacity)
+}
+
+// Points black, and white when the look has an accent pair, at the
+// icons for scheme inside the caller's data, without copying.
+extern c fn Look(
+    data *const u8,
+    size usize,
+    scheme u32,
+    accented i32,
+    black **const u8,
+    &blackSize usize,
+    white **const u8,
+    &whiteSize usize
+) i32 as iride_look {
+    var selection = iride.LookSelection {}
+    const rc = iride.LookSpan(data, size, scheme, accented != 0, &selection)
+    if rc != 0 return rc
+    // SAFETY: LookSpan bounded both spans inside data; black and white are writable.
+    unsafe {
+        *black = data + selection.BlackAt
+        *white = null<*const u8>()
+        if selection.WhiteLen > 0 {
+            *white = data + selection.WhiteAt
+        }
+    }
+    blackSize = selection.BlackLen
+    whiteSize = selection.WhiteLen
+    0
+}
+
+// Draws the still image of data for pixels into the caller's out, with
+// the caller's decoder scratch of 32768 history and 1024 code bytes.
+extern c fn Still(
+    data *const u8,
+    size usize,
+    pixels u32,
+    scheme u32,
+    accent u32,
+    out *u8,
+    room usize,
+    &side u32,
+    history *u8,
+    codes *u8
+) i32 as iride_core_still {
+    iride.Still(data, size, pixels, scheme, accent, out, room, &side, history, codes)
+}
+
+// Decodes the motion of data for pixels into the caller's work, with the
+// caller's decoder scratch of 32768 history and 1024 code bytes.
+extern c fn Prepare(
+    data *const u8,
+    size usize,
+    pixels u32,
+    work *u8,
+    room usize,
+    history *u8,
+    codes *u8
+) i32 as iride_core_prepare {
+    iride.Prepare(data, size, pixels, work, room, history, codes)
+}
+
+// Computes the buffer capacity the pixbuf loader reserves.
+extern c fn LoaderReserve(
+    size usize,
+    count usize,
+    current usize,
+    &capacity usize
+) i32 as iride_core_loader_reserve {
+    iride.LoaderReserve(size, count, current, &capacity)
+}
+
+// Stores the largest image of data in largest.
+extern c fn LoaderInspect(
+    data *const u8,
+    size usize,
+    &largest iride.ImageRow
+) i32 as iride_core_loader_inspect {
+    iride.LoaderInspect(data, size, &largest)
+}
+
+// Stores the image of data that best fits width by height in chosen.
+extern c fn LoaderChoose(
+    data *const u8,
+    size usize,
+    width i32,
+    height i32,
+    &chosen iride.ImageRow
+) i32 as iride_core_loader_choose {
+    iride.LoaderChoose(data, size, width, height, &chosen)
+}

@@ -4,6 +4,8 @@ target linux
 native c iride_tool - sha256:d06f8940d911131137f427b0e3078d096dc19857313b531dce9787fa2d6de893
 foreign c iride-tool-native 0.1.0 path native abi c/v1 sha256:02f0228b9634e3af5b00a9309af00538291001a201feeaa03f3404d023e98d8f
 package flate 0.1.0 sha256:c27b081dc87824a38e01c1075ab69d756f8d7f76d071d084018f286e7dedfa04 registry foundation
+package sinty.iride 0.1.0 sha256:7aba9b49f49afe30cc9bd9a90ac1a45025cb9e1d145fc317c4a359046afb8f97 path ../sinty.iride
 package texts 0.1.10 sha256:97d0feefaf134bf1433d5f47a35e7d445bd59e39d1b589bfd3e10bf91e3e88d3 registry foundation
 edge flate texts
 edge sinty.iride.tool flate
+edge sinty.iride.tool sinty.iride

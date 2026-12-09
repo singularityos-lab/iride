@@ -1,28 +1,9 @@
 package sinty.iride.tool
 
+import sinty.iride
 import std.format
 import std.fs
 import std.text
-
-extern c fn verifyCompiled(data *const u8, size usize) i32 as iride_core_verify_file
-
-struct IconBlob {
-    Offset usize = 0
-    Length usize = 0
-    Crc u32 = 0
-}
-
-struct IconRow {
-    Side u32 = 0
-    Png IconBlob = IconBlob {}
-}
-
-extern c fn pickCompiled(
-    data *const u8,
-    size usize,
-    side u32,
-    &result IconRow
-) i32 as iride_core_pick_image
 
 fn openCompiled(file String) Result<own PackingBuffer, String> {
     const bytes = readCompiled(file) else p { return .Err(p) }
@@ -36,7 +17,7 @@ fn openCompiled(file String) Result<own PackingBuffer, String> {
 fn checkFile(&data PackingBuffer) Result<void, String> {
     // SAFETY: data owns all Length bytes of the compiled file.
     unsafe {
-        const status = verifyCompiled(data.Data, data.Length)
+        const status = iride.VerifyFile(data.Data, data.Length)
         if status == -1 return .Err("NotIride")
         if status == -2 return .Err("Version")
         if status == -4 return .Err("TooLarge")
@@ -65,16 +46,16 @@ fn stem(value String) String {
 }
 
 fn saveIcon(&data PackingBuffer, side u32, name String, dir String) Result<void, String> {
-    var png = IconRow {}
+    var png = iride.ImageRow {}
     // SAFETY: the core bounds the PNG within the compiled file. The owner stays live through save.
     unsafe {
-        const status = pickCompiled(data.Data, data.Length, side, &png)
+        const status = iride.PickImage(data.Data, data.Length, side, &png)
         if status == -4 return .Err("TooLarge")
         if status != 0 return .Err("Corrupt")
         if png.Side != side return .Err("MissingSize")
         fs.CreateDirectory(dir) else p { return .Err(fileError(p)) }
         const file = dir + "/" + name + ".png"
-        saveFile(file, data.Data + png.Png.Offset, png.Png.Length) else p { return .Err(p) }
+        saveFile(file, data.Data + png.Data.Offset, png.Data.Length) else p { return .Err(p) }
     }
     .Ok
 }

@@ -9,3 +9,4 @@ native_name iride_tool
 native_source native/abi.c target linux
 foreign c iride-tool-native 0.1.0 path native abi c/v1
 dependency flate 0.1.0 registry foundation
+dependency sinty.iride 0.1.0 path ../sinty.iride

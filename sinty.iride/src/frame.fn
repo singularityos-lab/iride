@@ -28,7 +28,7 @@ fn motionValue(bits u32) f32 {
     value
 }
 
-struct Rotation {
+struct rotationParts {
     Sin f64
     Cos f64
 }
@@ -36,7 +36,7 @@ struct Rotation {
 fn smallSin(value f64) f64 {
     const x = value * value
     const a = 1.0 / 362880.0 + x * (-1.0 / 39916800.0 + x * (1.0 / 6227020800.0 +
-        x * (-1.0 / 1307674368000.0 + x / 355687428096000.0)))
+            x * (-1.0 / 1307674368000.0 + x / 355687428096000.0)))
     const b = -1.0 / 6.0 + x * (1.0 / 120.0 + x * (-1.0 / 5040.0 + x * a))
     value + value * x * b
 }
@@ -44,32 +44,32 @@ fn smallSin(value f64) f64 {
 fn smallCos(value f64) f64 {
     const x = value * value
     const a = 1.0 / 3628800.0 + x * (-1.0 / 479001600.0 + x * (1.0 / 87178291200.0 +
-        x * (-1.0 / 20922789888000.0 + x / 6402373705728000.0)))
+            x * (-1.0 / 20922789888000.0 + x / 6402373705728000.0)))
     const b = 1.0 / 24.0 + x * (-1.0 / 720.0 + x * (1.0 / 40320.0 - x * a))
     1.0 - x * (0.5 - x * b)
 }
 
-fn rotation(degrees f64) Rotation {
+fn rotation(degrees f64) rotationParts {
     const angle = degrees * 3.14159265358979323846 / 180.0
     const turns = floor(angle * 0.63661977236758134308 + 0.5)
     const value = (angle - turns * 1.57079632673412561417) - turns * 0.000000000060771005065061926
     const sine = smallSin(value)
     const cosine = smallCos(value)
     const quadrant = turns - 4.0 * floor(turns / 4.0)
-    if quadrant == 1.0 return Rotation { Sin = cosine Cos = -sine }
-    if quadrant == 2.0 return Rotation { Sin = -sine Cos = -cosine }
-    if quadrant == 3.0 return Rotation { Sin = -cosine Cos = sine }
-    Rotation { Sin = sine Cos = cosine }
+    if quadrant == 1.0 return rotationParts { Sin = cosine Cos = -sine }
+    if quadrant == 2.0 return rotationParts { Sin = -sine Cos = -cosine }
+    if quadrant == 3.0 return rotationParts { Sin = -cosine Cos = sine }
+    rotationParts { Sin = sine Cos = cosine }
 }
 
-extern c fn FrameState(
+fn frameState(
     data *const u8,
     size usize,
     tracks usize,
     piece usize,
     t f64,
-    &state MotionState
-) bool as iride_core_frame_state {
+    &state motionState
+) bool {
     var row = MotionTrack {}
     var i usize = 0
     while i < tracks {
@@ -77,7 +77,7 @@ extern c fn FrameState(
         if usize.From(row.Piece) == piece {
             const start = u16.From(row.At) else error { return false }
             const duration = u16.From(row.Duration) else error { return false }
-            ApplyTrack(
+            applyTrack(
                 &state, row.Kind, row.Ease, t, start, duration,
                 motionValue(row.From.A), motionValue(row.From.B),
                 motionValue(row.From.C), motionValue(row.From.D)
@@ -89,22 +89,22 @@ extern c fn FrameState(
     true
 }
 
-extern c fn FrameMatrices(
+fn frameMatrices(
     originX f64,
     originY f64,
-    &state MotionState,
+    &state motionState,
     side f64,
-    &forward Matrix,
-    &inverse Matrix
-) bool as iride_core_frame_matrices {
+    &forward matrix,
+    &inverse matrix
+) bool {
     const rotate = rotation(state.Rotate)
     const tilt = rotation(state.Tilt)
-    var p = Projection {
+    var p = projection {
         OriginX = originX OriginY = originY
         MoveX = state.MoveX MoveY = state.MoveY ScaleX = state.ScaleX ScaleY = state.ScaleY
         RotateCos = rotate.Cos RotateSin = rotate.Sin TiltCos = tilt.Cos TiltSin = tilt.Sin
     }
-    Transform(&p, side, &forward, &inverse)
+    transform(&p, side, &forward, &inverse)
 }
 
 fn drawPiece(
@@ -113,43 +113,43 @@ fn drawPiece(
     side u32,
     &image MotionImage,
     &piece MotionPiece,
-    &state MotionState
+    &state motionState
 ) void {
     if state.Opacity <= 0.0 || image.Width == 0 || image.Height == 0 return
-    var forward = Matrix {}
-    var inverse = Matrix {}
+    var forward = matrix {}
+    var inverse = matrix {}
     const originX = f64.From(motionValue(piece.X))
     const originY = f64.From(motionValue(piece.Y))
-    if !FrameMatrices(originX, originY, &state, f64.From(side), &forward, &inverse) return
+    if !frameMatrices(originX, originY, &state, f64.From(side), &forward, &inverse) return
     const x = i32.From(image.X) else error { return }
     const y = i32.From(image.Y) else error { return }
     const w = i32.From(image.Width) else error { return }
     const h = i32.From(image.Height) else error { return }
-    var raster = Raster {
-        Piece = RasterPiece { X = x Y = y Width = w Height = h }
+    var raster = rasterSurface {
+        Piece = rasterPiece { X = x Y = y Width = w Height = h }
         Inverse = inverse
-        Clip = RasterBox {
+        Clip = rasterBox {
             Left = f64.From(motionValue(piece.Clip.A)) Top = f64.From(motionValue(piece.Clip.B))
             Right = f64.From(motionValue(piece.Clip.C)) Bottom = f64.From(motionValue(piece.Clip.D))
         }
-        Reveal = RasterBox {
+        Reveal = rasterBox {
             Left = state.Left Top = state.Top Right = state.Right Bottom = state.Bottom
         }
         Revealed = state.Reveal
         Opacity = state.Opacity
     }
-    var area = RasterArea { Left = 0 Top = 0 Right = 0 Bottom = 0 }
-    Reach(&forward, &raster.Piece, side, &area)
+    var area = rasterArea { Left = 0 Top = 0 Right = 0 Bottom = 0 }
+    reach(&forward, &raster.Piece, side, &area)
     // SAFETY: the target and piece spans were checked before drawing.
     unsafe {
-        DrawRaster(out, side, px, &raster, &area)
+        drawRaster(out, side, px, &raster, &area)
     }
 }
 
 fn paintPieces(
     data *const u8,
     size usize,
-    &motion MotionLayout,
+    &motion motionLayout,
     level usize,
     side u32,
     t f64,
@@ -165,10 +165,10 @@ fn paintPieces(
         if !readMotionImage(data, size, &motion, level, i, &image) return false
         if image.Side != side return false
         if !readMotionPiece(data, size, i, &piece) return false
-        var state = MotionState {}
-        // SAFETY: MotionRoom bounded the complete prepared workspace.
+        var state = motionState {}
+        // SAFETY: motionRoom bounded the complete prepared workspace.
         unsafe {
-            if !FrameState(data, size, motion.Tracks, i, t, &state) return false
+            if !frameState(data, size, motion.Tracks, i, t, &state) return false
             drawPiece(out, work + at, side, &image, &piece, &state)
         }
         at += usize.From(image.Width * image.Height * 4)
@@ -178,7 +178,7 @@ fn paintPieces(
     true
 }
 
-extern c fn ClipFrame(
+fn clipFrame(
     data *const u8,
     size usize,
     level usize,
@@ -187,16 +187,16 @@ extern c fn ClipFrame(
     room usize,
     out *u8,
     capacity usize
-) i32 as iride_core_clip_frame {
-    var motion = MotionLayout {}
+) i32 {
+    var motion = motionLayout {}
     if !readMotionLayout(data, size, &motion) return -22
     var first = MotionImage {}
     if !readMotionImage(data, size, &motion, level, 0, &first) return -22
     const bytes = usize.From(first.Side * first.Side * 4)
     var needed usize = 0
-    // SAFETY: the caller supplies size readable bytes; MotionRoom checks the clip.
+    // SAFETY: the caller supplies size readable bytes; motionRoom checks the clip.
     unsafe {
-        if !MotionRoom(data, size, level, &needed) return -22
+        if !motionRoom(data, size, level, &needed) return -22
     }
     if room < needed || capacity < bytes return -28
     const duration = f64.From(motion.Duration)
@@ -209,15 +209,19 @@ extern c fn ClipFrame(
     if !paintPieces(data, size, &motion, level, first.Side, t, work, out, &at) return -22
     const near = (t - duration + 64.0) / 64.0
     if near > 0.0 {
-        // SAFETY: MotionRoom includes the full still image after the piece spans.
+        // SAFETY: motionRoom includes the full still image after the piece spans.
         unsafe {
-            SettleRaster(out, work + at, bytes, near)
+            settleRaster(out, work + at, bytes, near)
         }
     }
     0
 }
 
-extern c fn Frame(
+// Draws the frame at t milliseconds as premultiplied BGRA. Reads size bytes at data, which the
+// caller owns and keeps alive for the call. work holds room bytes filled by Prepare for the same
+// data and pixels; out holds capacity writable bytes, at least side by side by 4. The caller owns
+// every buffer.
+fn Frame(
     data *const u8,
     size usize,
     pixels u32,
@@ -226,15 +230,15 @@ extern c fn Frame(
     room usize,
     out *u8,
     capacity usize
-) i32 as iride_frame {
-    var clip = ClipSource {}
+) i32 {
+    var clip = clipSource {}
     const rc = openClip(data, size, &clip)
     if rc != 0 return rc
     var level usize = 0
     const picked = clipLevel(data, &clip, pixels, &level)
     if picked != 0 return picked
-    // SAFETY: openClip verified the motion span; ClipFrame checks work and output lengths.
+    // SAFETY: openClip verified the motion span; clipFrame checks work and output lengths.
     unsafe {
-        return ClipFrame(data + clip.Offset, clip.Length, level, t, work, room, out, capacity)
+        return clipFrame(data + clip.Offset, clip.Length, level, t, work, room, out, capacity)
     }
 }

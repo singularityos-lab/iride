@@ -1,0 +1,6 @@
+format foundation.lock/v1
+root sinty.iride.abi 0.1.0
+target freestanding
+native c iride_core - sha256:333a2bc9fd75e8f25c6c1bcb1fbea5dc5d4438d07ff3b08b2ed51141da993966
+package sinty.iride 0.1.0 sha256:7aba9b49f49afe30cc9bd9a90ac1a45025cb9e1d145fc317c4a359046afb8f97 path ../sinty.iride
+edge sinty.iride.abi sinty.iride

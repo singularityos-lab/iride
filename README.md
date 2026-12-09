@@ -17,9 +17,11 @@ its motion. One file can carry light, dark and accent variants.
 ## Components
 
 - `iride/`: the compiler, `build`, `check` and `export` to a freedesktop icon theme
-- `libiride/`: C ABI reader and motion compositor with header and Vala binding, no dependencies, also builds for wasm32
+- `sinty.iride/`: the format in Foundation, reader, motion compositor and writer over caller-owned buffers, no dependencies, also builds for wasm32
+- `sinty.iride.data/`: the same reader over owned bytes, for hosted Foundation programs
+- `sinty.iride.abi/`: `libiride`, the C ABI over `sinty.iride` with header and Vala binding, also builds for wasm32
 - `pixbuf/`: gdk-pixbuf loader and MIME type, for thumbnails and previews of `.iride` files
-- `testdata/`: a source icon for trying the compiler
+- `testdata/`: a source icon for trying the compiler and a compiled icon for the tests
 
 ## Usage
 

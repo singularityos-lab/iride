@@ -4,7 +4,7 @@ fn header() usize { 8 }
 fn entry() usize { 16 }
 fn slots() usize { 6 }
 
-struct VariantRow {
+struct variantRow {
     Scheme u8
     Accent u8
     Offset usize
@@ -43,7 +43,7 @@ fn crc32(data *const u8, offset usize, size usize) u32 {
     crc ^ 4294967295
 }
 
-extern c fn OpenVariants(data *const u8, size usize, at usize) i32 as iride_core_open_variants {
+fn openVariants(data *const u8, size usize, at usize) i32 {
     if at > size || size - at < 6 return 0
     if read32(data, at) != 1096176201 || read16(data, at + 4) != 82 return 0
     if size - at < header() return -1
@@ -55,24 +55,13 @@ extern c fn OpenVariants(data *const u8, size usize, at usize) i32 as iride_core
     count
 }
 
-extern c fn ReadVariant(
-    data *const u8,
-    size usize,
-    at usize,
-    n usize,
-    i usize,
-    &row VariantRow
-) bool as iride_core_read_variant {
-    readVariant(data, size, at, n, i, &row)
-}
-
 fn readVariant(
     data *const u8,
     size usize,
     at usize,
     n usize,
     i usize,
-    &row VariantRow
+    &row variantRow
 ) bool {
     if i >= n || n >= slots() || at > size || size - at < header() + n * entry() return false
     const e = at + header() + i * entry()
@@ -92,16 +81,16 @@ fn readVariant(
     true
 }
 
-extern c fn VerifyVariants(
+fn verifyVariants(
     data *const u8,
     size usize,
     at usize,
     n usize
-) bool as iride_core_verify_variants {
+) bool {
     var seen u32 = 0
     var i usize = 0
     while i < n {
-        var row = VariantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
+        var row = variantRow { Scheme = 0 Accent = 0 Offset = 0 Length = 0 Crc = 0 }
         if !readVariant(data, size, at, n, i, &row) return false
         const bit u32 = 1 << (u32.From(row.Scheme) * 3 + u32.From(row.Accent))
         if (seen & bit) != 0 || crc32(data, row.Offset, row.Length) != row.Crc return false
@@ -121,7 +110,7 @@ fn blend(black u8, white u8, weight u32) u8 {
     channel
 }
 
-extern c fn Tint(
+fn tint(
     black *const u8,
     white *const u8,
     size usize,
@@ -129,7 +118,7 @@ extern c fn Tint(
     rgb u32,
     out *u8,
     capacity usize
-) i32 as iride_core_tint {
+) i32 {
     if size % 4 != 0 || whiteSize != size return -1
     if capacity < size return -2
     var i usize = 0
@@ -163,12 +152,13 @@ fn write32(out *u8, at usize, value u32) void {
     write8(out, at + 3, value >> 24)
 }
 
-extern c fn WriteVariantHeader(
+// Writes the variant table header for n variants at offset at. out holds size writable bytes.
+fn WriteVariantHeader(
     out *u8,
     size usize,
     at usize,
     n u8
-) bool as iride_core_write_variant_header {
+) bool {
     const count = usize.From(n)
     if n == 0 || count >= slots() || at > size return false
     if size - at < header() + count * entry() return false
@@ -180,7 +170,9 @@ extern c fn WriteVariantHeader(
     true
 }
 
-extern c fn WriteVariant(
+// Writes the variant entry at e for the file of len bytes at data that starts at offset at. out
+// holds size writable bytes.
+fn WriteVariant(
     out *u8,
     size usize,
     e usize,
@@ -189,7 +181,7 @@ extern c fn WriteVariant(
     len u32,
     scheme u8,
     accent u8
-) bool as iride_core_write_variant {
+) bool {
     if e > size || size - e < entry() || !writeBlob(out, size, e + 4, at, data, len) return false
     write8(out, e, u32.From(scheme))
     write8(out, e + 1, u32.From(accent))

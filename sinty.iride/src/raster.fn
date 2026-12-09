@@ -2,28 +2,28 @@ package sinty.iride
 
 extern c fn floor(value f64) f64 as floor
 
-struct RasterBox {
+struct rasterBox {
     Left f64
     Top f64
     Right f64
     Bottom f64
 }
 
-struct RasterArea {
+struct rasterArea {
     Left u32
     Top u32
     Right u32
     Bottom u32
 }
 
-struct RasterPiece {
+struct rasterPiece {
     X i32
     Y i32
     Width i32
     Height i32
 }
 
-fn within(&box RasterBox, side f64, x f64, y f64) f64 {
+fn within(&box rasterBox, side f64, x f64, y f64) f64 {
     var across = x - box.Left * side
     const right = box.Right * side - x
     if right < across {
@@ -37,7 +37,7 @@ fn within(&box RasterBox, side f64, x f64, y f64) f64 {
     unit(across + 0.5) * unit(down + 0.5)
 }
 
-fn texel(px *const u8, &piece RasterPiece, x i32, y i32, ch usize) f64 {
+fn texel(px *const u8, &piece rasterPiece, x i32, y i32, ch usize) f64 {
     const i = x - piece.X
     const j = y - piece.Y
     if i < 0 || j < 0 || i >= piece.Width || j >= piece.Height return 0.0
@@ -49,7 +49,7 @@ fn texel(px *const u8, &piece RasterPiece, x i32, y i32, ch usize) f64 {
 
 fn interpolate(
     px *const u8,
-    &piece RasterPiece,
+    &piece rasterPiece,
     x i32,
     y i32,
     fx f64,
@@ -78,7 +78,7 @@ fn composite(
     out *u8,
     at usize,
     px *const u8,
-    &piece RasterPiece,
+    &piece rasterPiece,
     sx f64,
     sy f64,
     cover f64
@@ -106,16 +106,16 @@ fn composite(
     write8(out, at + 3, roundedByte(alpha + f64.From(byteAt(out, at + 3)) * keep))
 }
 
-struct Raster {
-    Piece RasterPiece
-    Inverse Matrix
-    Clip RasterBox
-    Reveal RasterBox
+struct rasterSurface {
+    Piece rasterPiece
+    Inverse matrix
+    Clip rasterBox
+    Reveal rasterBox
     Revealed bool
     Opacity f64
 }
 
-fn drawPixel(out *u8, px *const u8, side u32, &r Raster, i u32, j u32) void {
+fn drawPixel(out *u8, px *const u8, side u32, &r rasterSurface, i u32, j u32) void {
     const size = f64.From(side)
     const x = f64.From(i) + 0.5
     const y = f64.From(j) + 0.5
@@ -134,13 +134,13 @@ fn drawPixel(out *u8, px *const u8, side u32, &r Raster, i u32, j u32) void {
     }
 }
 
-extern c fn DrawRaster(
+fn drawRaster(
     out *u8,
     side u32,
     px *const u8,
-    &r Raster,
-    &area RasterArea
-) void as iride_core_draw_raster {
+    &r rasterSurface,
+    &area rasterArea
+) void {
     var j = area.Top
     while j < area.Bottom {
         var i = area.Left
@@ -152,12 +152,12 @@ extern c fn DrawRaster(
     }
 }
 
-extern c fn SettleRaster(
+fn settleRaster(
     out *u8,
     pixels *const u8,
     size usize,
     near f64
-) void as iride_core_settle {
+) void {
     var i usize = 0
     while i < size {
         const was = f64.From(byteAt(out, i))
@@ -177,7 +177,7 @@ fn clampPixel(value f64, side f64) u32 {
     pixel
 }
 
-fn extendBox(&box RasterBox, x f64, y f64) void {
+fn extendBox(&box rasterBox, x f64, y f64) void {
     if x - 1.0 < box.Left {
         box.Left = x - 1.0
     }
@@ -192,14 +192,14 @@ fn extendBox(&box RasterBox, x f64, y f64) void {
     }
 }
 
-extern c fn Reach(
-    &m Matrix,
-    &piece RasterPiece,
+fn reach(
+    &m matrix,
+    &piece rasterPiece,
     side u32,
-    &area RasterArea
-) void as iride_core_reach {
+    &area rasterArea
+) void {
     const size = f64.From(side)
-    var box = RasterBox { Left = size Top = size Right = 0.0 Bottom = 0.0 }
+    var box = rasterBox { Left = size Top = size Right = 0.0 Bottom = 0.0 }
     var corner u32 = 0
     while corner < 4 {
         var x = f64.From(piece.X) - 1.0
@@ -212,7 +212,7 @@ extern c fn Reach(
         }
         const w = m.G * x + m.H * y + m.I
         if w <= 0.000001 {
-            area = RasterArea { Left = 0 Top = 0 Right = side Bottom = side }
+            area = rasterArea { Left = 0 Top = 0 Right = side Bottom = side }
             return
         }
         const sx = (m.A * x + m.B * y + m.C) / w

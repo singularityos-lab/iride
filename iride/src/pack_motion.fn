@@ -1,5 +1,7 @@
 package sinty.iride.tool
 
+import sinty.iride
+
 struct MotionFrame {
     Side u16
     X u16
@@ -7,38 +9,6 @@ struct MotionFrame {
     Width u16
     Height u16
     Compressed Payload
-}
-
-struct VectorBits {
-    A u32
-    B u32
-    C u32
-    D u32
-}
-
-struct PositionRow {
-    X u32
-    Y u32
-    Clip VectorBits
-}
-
-struct TrackRow {
-    Piece u8
-    Kind u8
-    Ease u8
-    At u32
-    Duration u32
-    From VectorBits
-}
-
-struct FrameRow {
-    Side u32
-    X u32
-    Y u32
-    Width u32
-    Height u32
-    Offset usize
-    Length usize
 }
 
 struct MotionRows {
@@ -51,37 +21,9 @@ struct MotionRows {
 }
 
 extern c fn floatBits(value f32) u32 as iride_tool_float_bits
-extern c fn writeClipLayout(
-    data *u8,
-    size usize,
-    duration u16,
-    pieces u8,
-    tracks u8,
-    levels u16
-) bool as iride_core_write_motion_layout
-extern c fn writePosition(
-    data *u8,
-    size usize,
-    i usize,
-    &row PositionRow
-) bool as iride_core_write_motion_piece
-extern c fn writeTrack(
-    data *u8,
-    size usize,
-    i usize,
-    &row TrackRow
-) bool as iride_core_write_motion_track
-extern c fn writeFrame(
-    out *u8,
-    size usize,
-    i usize,
-    &row FrameRow,
-    data *const u8
-) bool as iride_core_write_motion_image
-extern c fn checkMotion(data *const u8, size usize) bool as iride_core_verify_motion
 
-fn vectorBits(value MotionVector) VectorBits {
-    VectorBits {
+fn vectorBits(value MotionVector) iride.MotionValues {
+    iride.MotionValues {
         A = floatBits(value.A) B = floatBits(value.B)
         C = floatBits(value.C) D = floatBits(value.D)
     }
@@ -110,20 +52,20 @@ fn packTracks(&out PackingBuffer, &rows MotionRows) Result<void, PackIssue> {
     unsafe {
         while i < usize.From(rows.PieceCount) {
             const p = *(rows.Pieces + i)
-            var row = PositionRow {
+            var row = iride.MotionPiece {
                 X = floatBits(p.X) Y = floatBits(p.Y) Clip = vectorBits(p.Clip)
             }
-            if !writePosition(out.Data, out.Length, i, &row) return .Err(.Corrupt)
+            if !iride.WriteMotionPiece(out.Data, out.Length, i, &row) return .Err(.Corrupt)
             i += 1
         }
         i = 0
         while i < usize.From(rows.TrackCount) {
             const t = *(rows.Tracks + i)
-            var row = TrackRow {
+            var row = iride.MotionTrack {
                 Piece = t.Piece Kind = t.Kind Ease = t.Ease
                 At = u32.From(t.At) Duration = u32.From(t.Duration) From = vectorBits(t.From)
             }
-            if !writeTrack(out.Data, out.Length, i, &row) return .Err(.Corrupt)
+            if !iride.WriteMotionTrack(out.Data, out.Length, i, &row) return .Err(.Corrupt)
             i += 1
         }
     }
@@ -138,12 +80,12 @@ fn packFrames(&out PackingBuffer, &rows MotionRows, start usize) Result<void, Pa
         while i < usize.From(rows.FrameCount) {
             const frame = *(rows.Frames + i)
             const length = usize.From(frame.Compressed.Count)
-            var row = FrameRow {
+            var row = iride.MotionImage {
                 Side = u32.From(frame.Side) X = u32.From(frame.X) Y = u32.From(frame.Y)
                 Width = u32.From(frame.Width) Height = u32.From(frame.Height)
                 Offset = offset Length = length
             }
-            if !writeFrame(out.Data, out.Length, i, &row, frame.Compressed.Data) {
+            if !iride.WriteMotionImage(out.Data, out.Length, i, &row, frame.Compressed.Data) {
                 return .Err(.Corrupt)
             }
             offset += length
@@ -178,7 +120,7 @@ fn packMotion(&rows MotionRows) Result<PackedFile, PackIssue> {
     var out = allocated
     // SAFETY: the allocated output fits the clip header and rows.
     unsafe {
-        const ok = writeClipLayout(
+        const ok = iride.WriteMotionLayout(
             out.Data, out.Length, duration, rows.PieceCount, rows.TrackCount, images / pieces
         )
         if !ok return .Err(.MotionLimit)
@@ -187,7 +129,7 @@ fn packMotion(&rows MotionRows) Result<PackedFile, PackIssue> {
     packFrames(&out, &rows, usize.From(start)) else p { return .Err(p) }
     // SAFETY: all clip bytes were initialized by the writer.
     unsafe {
-        if !checkMotion(out.Data, out.Length) return .Err(.Corrupt)
+        if !iride.VerifyMotion(out.Data, out.Length) return .Err(.Corrupt)
     }
     .Ok(out.take())
 }
